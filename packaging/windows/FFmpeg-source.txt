@@ -1,0 +1,4 @@
+FFmpeg and FFprobe are separate FFmpeg executables supplied by Gyan.dev.
+The included FFmpeg README and license identify the build and its terms.
+Upstream build information and source references: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg source releases: https://ffmpeg.org/download.html#releases

@@ -1,0 +1,8 @@
+# Compilation et paquets générés
+/target/
+/dist/
+
+# Configuration locale et identifiants
+/.env
+/.env.*
+!/.env.example

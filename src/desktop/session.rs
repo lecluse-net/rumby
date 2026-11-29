@@ -1,0 +1,228 @@
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use super::library::{Server, Track, TrackSource};
+use super::preferences::{config_file, load_json, save_json};
+use super::{RepeatMode, random_index};
+use crate::{Result, source::valid_item_id};
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct ListeningSession {
+    pub emby_account: Option<String>,
+    pub current: Option<Track>,
+    #[serde(rename = "manual_queue")]
+    pub queue: VecDeque<Track>,
+    #[serde(rename = "queue", skip_serializing)]
+    legacy_queue: VecDeque<Track>,
+    pub program: Program,
+    pub history: Vec<Track>,
+    pub position: f64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct Program {
+    tracks: Vec<Track>,
+    pending: VecDeque<usize>,
+}
+
+impl Program {
+    pub fn new(tracks: Vec<Track>, selected: Option<usize>, shuffle: bool) -> Self {
+        let first = selected.filter(|_| !shuffle).map_or(0, |index| index + 1);
+        let pending = (first..tracks.len())
+            .filter(|index| Some(*index) != selected)
+            .collect();
+        Self { tracks, pending }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    pub fn contains_only_local_files(&self) -> bool {
+        self.tracks
+            .iter()
+            .all(|track| matches!(track.source, TrackSource::File(_)))
+    }
+
+    pub fn can_advance(&self, repeat: RepeatMode) -> bool {
+        !self.pending.is_empty() || (repeat == RepeatMode::All && !self.tracks.is_empty())
+    }
+
+    pub fn next(&mut self, shuffle: bool, repeat: RepeatMode) -> Option<Track> {
+        if self.pending.is_empty() && repeat == RepeatMode::All {
+            self.pending.extend(0..self.tracks.len());
+        }
+        let index = if shuffle && !self.pending.is_empty() {
+            self.pending.remove(random_index(self.pending.len()))
+        } else {
+            self.pending.pop_front()
+        }?;
+        self.tracks.get(index).cloned()
+    }
+
+    pub fn retain(&mut self, allowed: impl Fn(&Track) -> bool) {
+        if self.tracks.iter().all(&allowed) {
+            self.pending.retain(|index| *index < self.tracks.len());
+            return;
+        }
+        let mut indices = Vec::with_capacity(self.tracks.len());
+        let mut next = 0;
+        self.tracks.retain(|track| {
+            let keep = allowed(track);
+            indices.push(keep.then_some(next));
+            next += usize::from(keep);
+            keep
+        });
+        self.pending = self
+            .pending
+            .iter()
+            .filter_map(|index| indices.get(*index).copied().flatten())
+            .collect();
+    }
+}
+
+impl ListeningSession {
+    pub fn load() -> Result<Self> {
+        let mut session: Self = load_json(&config_file("listening.json")?)?;
+        if session.program.is_empty() && !session.legacy_queue.is_empty() {
+            session.program = Program::new(
+                std::mem::take(&mut session.legacy_queue).into(),
+                None,
+                false,
+            );
+        }
+        Ok(session)
+    }
+
+    pub fn new(
+        emby_account: Option<String>,
+        current: Option<Track>,
+        queue: VecDeque<Track>,
+        program: Program,
+        history: Vec<Track>,
+        position: f64,
+    ) -> Self {
+        Self {
+            emby_account,
+            current,
+            queue,
+            program,
+            history,
+            position,
+            legacy_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        save_json(&config_file("listening.json")?, self, false)
+    }
+
+    pub fn keep_available(&mut self, server: Option<&Server>) {
+        let same_account = self
+            .emby_account
+            .as_ref()
+            .is_some_and(|stored| server.is_some_and(|server| server.account_key() == *stored));
+        let available = |track: &Track| match &track.source {
+            TrackSource::Emby(id) => same_account && valid_item_id(id),
+            TrackSource::File(path) => path.is_file(),
+        };
+        self.retain_tracks(available);
+    }
+
+    pub fn retain_tracks(&mut self, available: impl Fn(&Track) -> bool) {
+        if self.current.as_ref().is_some_and(|track| !available(track)) {
+            self.current = None;
+            self.position = 0.0;
+        }
+        self.queue.retain(&available);
+        self.history.retain(&available);
+        self.program.retain(available);
+    }
+
+    pub fn resume_position(&self, track: &Track) -> f64 {
+        if self.position.is_finite()
+            && self.position > 0.0
+            && (track.duration <= 0.0 || self.position < track.duration - 0.05)
+        {
+            self.position
+        } else {
+            0.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt;
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::desktop::library::Item;
+
+    #[test]
+    fn session_preserves_queue_order_and_non_utf8_file_names() {
+        #[cfg(unix)]
+        let file = PathBuf::from(OsString::from_vec(vec![b'/', b'm', 0xff]));
+        #[cfg(windows)]
+        let file = PathBuf::from(OsString::from_wide(&[67, 58, 92, 0xd800]));
+        let emby = Track::from(&Item {
+            id: "track-2".into(),
+            playlist_item_id: Some("entry2".into()),
+            ..Default::default()
+        });
+        let session = ListeningSession {
+            current: Some(Track::local(file.clone())),
+            position: 13.5,
+            queue: [emby.clone(), emby].into(),
+            ..Default::default()
+        };
+        let saved = serde_json::to_vec(&session).unwrap();
+        let restored: ListeningSession = serde_json::from_slice(&saved).unwrap();
+        assert!(restored.current.unwrap().source == TrackSource::File(file));
+        assert_eq!(restored.position, 13.5);
+        assert_eq!(restored.queue.len(), 2);
+        assert_eq!(
+            restored.queue[0].playlist_item_id.as_deref(),
+            Some("entry2")
+        );
+    }
+
+    #[test]
+    fn a_saved_emby_track_requires_the_same_account() {
+        let configured =
+            Server::from_settings("http://emby.local:8096/emby", "token", "user").unwrap();
+        let mut session = ListeningSession {
+            current: Some(Track::from(&Item {
+                id: "first".into(),
+                run_time_ticks: Some(100_000_000),
+                ..Default::default()
+            })),
+            emby_account: Some(configured.account_key()),
+            position: 3.0,
+            ..Default::default()
+        };
+        session.keep_available(Some(&configured));
+        assert_eq!(
+            session.resume_position(session.current.as_ref().unwrap()),
+            3.0
+        );
+        session.position = 10.0;
+        assert_eq!(
+            session.resume_position(session.current.as_ref().unwrap()),
+            0.0
+        );
+
+        let different =
+            Server::from_settings("http://emby.local:8096/emby", "another", "user").unwrap();
+        session.keep_available(Some(&different));
+        assert!(session.current.is_none());
+        assert_eq!(session.position, 0.0);
+    }
+}

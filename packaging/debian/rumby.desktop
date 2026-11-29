@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Rumby
+GenericName=Lecteur de musique
+Comment=Écouter une bibliothèque Emby ou des fichiers audio
+Exec=rumby gui
+Icon=rumby
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupNotify=true

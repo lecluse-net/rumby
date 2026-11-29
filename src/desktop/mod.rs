@@ -1,0 +1,1993 @@
+mod appearance;
+mod artwork;
+mod catalog;
+mod columns;
+mod controls;
+mod dialogs;
+mod filters;
+mod karaoke;
+mod library;
+mod mcp;
+pub(crate) use mcp::run_stdio as run_mcp;
+mod mcp_export;
+mod mcp_tools;
+#[cfg(not(windows))]
+mod media_keys;
+#[cfg(windows)]
+#[path = "media_keys_windows.rs"]
+mod media_keys;
+mod meters;
+mod playback;
+mod playlist_edit;
+mod preferences;
+mod session;
+mod shuffle;
+mod view;
+mod waveform;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::env;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Context, TextureHandle, TextureOptions, Ui};
+
+use crate::Result;
+use appearance::{SystemPalettes, Theme};
+use catalog::{Cache, Catalog};
+use columns::{ColumnContext, TrackOrder};
+use filters::{PlaylistFacets, PlaylistFilters};
+use library::{
+    Artwork, CoverKey, Details, Folder, Item, Lyric, PAGE_SIZE, Page, Query, Server, Track,
+    TrackSource,
+};
+use playback::{Playback, Settings};
+use preferences::{Folders, InterfacePreferences, MIN_WINDOW_SIZE, PlaybackModes, Preferences};
+use session::{ListeningSession, Program};
+use shuffle::{Selection as ShuffleSelection, Shuffle};
+
+const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+pub fn run() -> Result<()> {
+    let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../assets/rumby.png"
+    ))?);
+    let preferences = Preferences::load();
+    let interface = preferences.as_ref().ok().map(|prefs| &prefs.interface);
+    let window_size = interface.map_or(
+        InterfacePreferences::default().window_size,
+        InterfacePreferences::window_size,
+    );
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("Rumby")
+            .with_icon(icon.clone())
+            .with_inner_size(window_size)
+            .with_maximized(interface.is_some_and(|interface| interface.maximized))
+            .with_min_inner_size(MIN_WINDOW_SIZE),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Rumby",
+        options,
+        Box::new(move |cc| {
+            let app_icon = cc.egui_ctx.load_texture(
+                "Icône Rumby",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+            );
+            #[cfg(windows)]
+            let native_window = {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle()?.as_raw() {
+                    RawWindowHandle::Win32(handle) => handle.hwnd.get(),
+                    _ => return Err("Fenêtre Windows introuvable.".into()),
+                }
+            };
+            Ok(Box::new(Desktop::new(
+                &cc.egui_ctx,
+                app_icon,
+                preferences,
+                #[cfg(windows)]
+                native_window,
+            )))
+        }),
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum Tab {
+    #[default]
+    Library,
+    Playlists,
+    Queue,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LibraryView {
+    #[default]
+    Tracks,
+    Artists,
+    Albums,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Artists,
+    Albums,
+    Tracks,
+    Playlists,
+    PlaylistTracks,
+}
+
+#[derive(Default)]
+struct Listing {
+    items: Vec<Item>,
+    total: Option<usize>,
+    more: bool,
+    loading: bool,
+    version: u64,
+    error: Option<String>,
+    order: Option<(TrackOrder, Arc<[usize]>)>,
+    active: Option<(u64, Option<usize>)>,
+    facets: PlaylistFacets,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+enum Message {
+    MediaKey(media_keys::Action),
+    Mcp(mcp::Call),
+    McpCompleted(Box<mcp_tools::Completed>),
+    McpExport(std::result::Result<Option<PathBuf>, String>),
+    Connection(std::result::Result<Server, String>),
+    Folders(u64, std::result::Result<Vec<Folder>, String>),
+    PlaylistEdited(playlist_edit::Completed),
+    Cached(Cache, std::result::Result<Option<Catalog>, String>),
+    Catalog(u64, Arc<Catalog>),
+    SyncProgress(u64, String),
+    SyncFinished(u64, std::result::Result<(), String>),
+    Page(Slot, u64, std::result::Result<Page, String>),
+    Details(u64, Details),
+    LargeCover(u64, Option<egui::ColorImage>),
+    PlayingCover(u64, Option<egui::ColorImage>),
+    SelectionCover(u64, Option<egui::ColorImage>),
+    GridCover(u64, CoverKey, Option<egui::ColorImage>),
+    SelectionInfo(u64, std::result::Result<serde_json::Value, String>),
+    #[cfg(not(windows))]
+    Outputs(std::result::Result<Vec<(String, String)>, String>),
+    #[cfg(windows)]
+    WindowsOutputs(
+        crate::audio::windows::Backend,
+        std::result::Result<Vec<(String, String)>, String>,
+    ),
+    Files(std::result::Result<Vec<PathBuf>, String>),
+}
+
+#[derive(Default)]
+struct FolderPicker {
+    draft: Option<Folders>,
+    path: Vec<Folder>,
+    contents: Option<std::result::Result<Vec<Folder>, String>>,
+    version: u64,
+}
+
+struct Desktop {
+    app_icon: TextureHandle,
+    send: Sender<Message>,
+    receive: Receiver<Message>,
+    server: Option<Server>,
+    emby_account: Option<String>,
+    emby_folders: BTreeMap<String, Folders>,
+    folder_picker: FolderPicker,
+    cache: Option<Cache>,
+    catalog: Option<Arc<Catalog>>,
+    sync_version: u64,
+    sync_cancel: Option<Arc<AtomicBool>>,
+    next_sync: Option<Instant>,
+    sync_note: Option<String>,
+    address: String,
+    token: String,
+    user: String,
+    settings_open: bool,
+    appearance_open: bool,
+    draft_theme: Theme,
+    system_palettes: SystemPalettes,
+    connection_error: Option<String>,
+    connecting: bool,
+    preferences_error: Option<String>,
+    settings: Settings,
+    draft_audio: Settings,
+    mcp_settings: mcp::Settings,
+    mcp_listener: Option<mcp::Listener>,
+    mcp_error: Option<String>,
+    mcp_export: mcp_export::Status,
+    playlist_edits: HashMap<String, u64>,
+    playlist_dialog: Option<playlist_edit::Dialog>,
+    playlist_busy: bool,
+    playlist_feedback: Option<std::result::Result<String, String>>,
+    outputs: Vec<(String, String)>,
+    output_error: Option<String>,
+    choosing_files: bool,
+    listings: [Listing; 5],
+    tab: Tab,
+    tab_behind_queue: Tab,
+    library_view: LibraryView,
+    pending_grid_item: Option<(egui::Id, f64, Item)>,
+    artist: Option<Item>,
+    album: Option<Item>,
+    playlist: Option<Item>,
+    playlist_filters: PlaylistFilters,
+    playlist_search_input: String,
+    search_input: String,
+    search: String,
+    selected: Option<usize>,
+    pending_playlist: Option<String>,
+    artist_search: String,
+    album_search: String,
+    accordions: [bool; 4],
+    genres: Vec<String>,
+    years: Vec<u32>,
+    genre: Option<String>,
+    year: Option<u32>,
+    grid_cover_version: u64,
+    grid_covers: HashMap<CoverKey, Option<TextureHandle>>,
+    grid_pending: HashSet<CoverKey>,
+    grid_order: VecDeque<CoverKey>,
+    interface: InterfacePreferences,
+    save_interface_at: Option<Instant>,
+
+    queue: VecDeque<Track>,
+    program: Program,
+    shuffle: Shuffle,
+    waiting_for_shuffle: bool,
+    forward: Vec<Track>,
+    history: Vec<Track>,
+    current: Option<Track>,
+    follow_playing: bool,
+    detail_version: u64,
+    selection_cover: Option<TextureHandle>,
+    selection_key: Option<(String, Option<CoverKey>)>,
+    selection_info: Option<serde_json::Value>,
+    selection_error: Option<String>,
+    artist_tracks: bool,
+    playback_modes: PlaybackModes,
+    startup_session: Option<ListeningSession>,
+    selection_cover_version: u64,
+    cover: Option<TextureHandle>,
+    playing_artwork: Option<Artwork>,
+    requested_playing_cover: bool,
+    artwork_window: Option<artwork::ArtworkWindow>,
+    artwork_version: u64,
+    lyrics: Vec<Lyric>,
+    loading_details: bool,
+    follow_lyrics: bool,
+    lyric_line: Option<usize>,
+    karaoke: karaoke::Karaoke,
+    playback: Playback,
+    waveform: waveform::Waveform,
+    media_keys: Option<media_keys::MediaKeys>,
+    pending_seek: Option<f64>,
+    error: Option<String>,
+}
+
+impl Desktop {
+    fn new(
+        ctx: &Context,
+        app_icon: TextureHandle,
+        preferences: Result<Preferences>,
+        #[cfg(windows)] native_window: isize,
+    ) -> Self {
+        let (send, receive) = mpsc::channel();
+        let (preferences, preferences_error) = match preferences {
+            Ok(preferences) => (preferences, None),
+            Err(err) => (
+                Preferences::default(),
+                Some(format!("Réglages illisibles · {err}")),
+            ),
+        };
+        let startup_session = ListeningSession::load()
+            .inspect_err(|error| eprintln!("Session de lecture Rumby · {error}"))
+            .unwrap_or_default();
+        let media_keys = media_keys::MediaKeys::start(
+            send.clone(),
+            ctx.clone(),
+            #[cfg(windows)]
+            native_window,
+        );
+        let system_palettes = SystemPalettes::load();
+        let draft_theme = preferences.interface.theme;
+        appearance::apply(ctx, draft_theme.palette(&system_palettes));
+        let mut desktop = Self {
+            app_icon,
+            send,
+            receive,
+            server: None,
+            emby_account: None,
+            emby_folders: preferences.emby_folders,
+            folder_picker: FolderPicker::default(),
+            cache: None,
+            catalog: None,
+            sync_version: 0,
+            sync_cancel: None,
+            next_sync: None,
+            sync_note: None,
+            address: env::var("EMBY_URL").unwrap_or(preferences.address),
+            token: env::var("EMBY_TOKEN").unwrap_or(preferences.token),
+            user: env::var("EMBY_USER_ID").unwrap_or(preferences.user),
+            settings_open: false,
+            appearance_open: false,
+            draft_theme,
+            system_palettes,
+            connection_error: None,
+            connecting: false,
+            preferences_error,
+            draft_audio: preferences.audio.clone(),
+            settings: preferences.audio,
+            mcp_settings: preferences.mcp,
+            mcp_listener: None,
+            mcp_error: None,
+            mcp_export: mcp_export::Status::default(),
+            playlist_edits: HashMap::new(),
+            playlist_dialog: None,
+            playlist_busy: false,
+            playlist_feedback: None,
+            outputs: Vec::new(),
+            output_error: None,
+            choosing_files: false,
+            listings: Default::default(),
+            tab: Tab::Library,
+            tab_behind_queue: Tab::Library,
+            library_view: LibraryView::default(),
+            pending_grid_item: None,
+            artist: None,
+            album: None,
+            playlist: None,
+            playlist_filters: PlaylistFilters::default(),
+            playlist_search_input: String::new(),
+            search_input: String::new(),
+            search: String::new(),
+            selected: None,
+            pending_playlist: None,
+            artist_search: String::new(),
+            album_search: String::new(),
+            accordions: [true; 4],
+            genres: Vec::new(),
+            years: Vec::new(),
+            genre: None,
+            year: None,
+            grid_cover_version: 0,
+            grid_covers: HashMap::new(),
+            grid_pending: HashSet::new(),
+            grid_order: VecDeque::new(),
+            interface: preferences.interface,
+            save_interface_at: None,
+
+            queue: VecDeque::new(),
+            program: Program::default(),
+            shuffle: Shuffle::default(),
+            waiting_for_shuffle: false,
+            forward: Vec::new(),
+            history: Vec::new(),
+            current: None,
+            follow_playing: false,
+            detail_version: 0,
+            selection_cover: None,
+            selection_key: None,
+            selection_info: None,
+            selection_error: None,
+            artist_tracks: false,
+            playback_modes: preferences.playback_modes,
+            startup_session: Some(startup_session),
+            selection_cover_version: 0,
+            cover: None,
+            playing_artwork: None,
+            requested_playing_cover: false,
+            artwork_window: None,
+            artwork_version: 0,
+            lyrics: Vec::new(),
+            loading_details: false,
+            follow_lyrics: true,
+            lyric_line: None,
+            karaoke: karaoke::Karaoke::default(),
+            playback: Playback::default(),
+            waveform: waveform::Waveform::default(),
+            media_keys,
+            pending_seek: None,
+            error: None,
+        };
+        if desktop.mcp_settings.enabled {
+            desktop.set_mcp_enabled(true, ctx);
+        }
+        desktop.refresh_outputs(ctx);
+        if !desktop.address.is_empty() && !desktop.token.is_empty() {
+            desktop.connect(ctx);
+        }
+        desktop
+    }
+
+    fn background(&self, ctx: &Context, action: impl FnOnce() -> Message + Send + 'static) {
+        let send = self.send.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = send.send(action());
+            ctx.request_repaint();
+        });
+    }
+
+    fn refresh_outputs(&self, ctx: &Context) {
+        #[cfg(not(windows))]
+        self.background(ctx, || {
+            Message::Outputs(playback::outputs().map_err(|err| err.to_string()))
+        });
+        #[cfg(windows)]
+        {
+            let backend = if self.settings_open {
+                self.draft_audio.backend
+            } else {
+                self.settings.backend
+            };
+            self.background(ctx, move || {
+                Message::WindowsOutputs(
+                    backend,
+                    crate::audio::windows::outputs(backend).map_err(|err| err.to_string()),
+                )
+            });
+        }
+    }
+
+    fn listing(&self, slot: Slot) -> &Listing {
+        &self.listings[slot as usize]
+    }
+
+    fn listing_query(&self, slot: Slot) -> Option<Query> {
+        let id = |item: &Option<Item>| item.as_ref().map(|item| item.id.clone());
+        Some(match slot {
+            Slot::Artists => Query::Artists,
+            Slot::Albums => Query::Albums(id(&self.artist)),
+            Slot::Tracks => Query::Tracks {
+                artist: id(&self.artist),
+                album: id(&self.album),
+                search: self.search.clone(),
+                genre: self.genre.clone(),
+                year: self.year,
+            },
+            Slot::Playlists => Query::Playlists,
+            Slot::PlaylistTracks => Query::Playlist(id(&self.playlist)?),
+        })
+    }
+
+    fn load(&mut self, slot: Slot, reset: bool, ctx: &Context) {
+        let server = self.server.clone();
+        let catalog = self.catalog.clone();
+        let scoped = self.active_folders().is_some();
+        if (server.is_none() || scoped) && catalog.is_none() {
+            return;
+        }
+        let Some(query) = self.listing_query(slot) else {
+            return;
+        };
+        let refresh_playlist = match &query {
+            Query::Playlists => !self.playlist_edits.is_empty(),
+            Query::Playlist(id) => self.playlist_edits.contains_key(id),
+            _ => false,
+        };
+        let listing = &mut self.listings[slot as usize];
+        if reset {
+            if matches!(slot, Slot::Tracks | Slot::PlaylistTracks) && self.playback_modes.shuffle {
+                self.forward.clear();
+            }
+            listing.items.clear();
+            listing.total = None;
+            listing.more = false;
+            listing.order = None;
+            listing.active = None;
+            listing.facets = PlaylistFacets::default();
+        } else if listing.loading {
+            return;
+        }
+        listing.version += 1;
+        listing.loading = true;
+        listing.error = None;
+        let version = listing.version;
+        let start = listing.items.len();
+        self.background(ctx, move || {
+            let result = if let Some(catalog) = catalog.as_ref().filter(|catalog| {
+                server.is_none()
+                    || (!refresh_playlist
+                        && !matches!(&query, Query::Playlist(id) if catalog.playlist(id).is_none()))
+            }) {
+                Ok(catalog.view(query))
+            } else if scoped {
+                let catalog = catalog.as_ref().unwrap();
+                let server = server.as_ref().unwrap();
+                match query {
+                    Query::Playlists => catalog.scoped_playlists(server),
+                    Query::Playlist(id) => catalog
+                        .scoped_playlist(server, id)
+                        .map(Option::unwrap_or_default),
+                    _ => unreachable!(),
+                }
+                .map(|items| Page {
+                    total_record_count: Some(items.len()),
+                    items,
+                })
+            } else {
+                let server = server.unwrap();
+                if matches!(query, Query::Playlists | Query::Playlist(_)) {
+                    catalog::all(&server, query, &AtomicBool::new(false), |_, _| {}).map(
+                        |mut items| {
+                            if let Some(catalog) = &catalog {
+                                catalog.enrich_playlist(&mut items);
+                            }
+                            Page {
+                                total_record_count: Some(items.len()),
+                                items,
+                            }
+                        },
+                    )
+                } else {
+                    server.page(query, start)
+                }
+            };
+            Message::Page(slot, version, result.map_err(|err| err.to_string()))
+        });
+    }
+
+    fn column_context(&self, slot: Slot) -> ColumnContext {
+        match slot {
+            Slot::PlaylistTracks => ColumnContext::Playlist,
+            Slot::Tracks if self.album.is_some() => ColumnContext::Album,
+            Slot::Tracks if self.artist.is_some() => ColumnContext::Artist,
+            _ => ColumnContext::Library,
+        }
+    }
+
+    fn playlist_filters_changed(&mut self) {
+        self.selected = None;
+        self.forward.clear();
+        self.listings[Slot::PlaylistTracks as usize].order = None;
+    }
+
+    fn interface_changed(&mut self, ctx: &Context) {
+        let delay = Duration::from_millis(400);
+        self.save_interface_at = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
+    fn save_interface(&mut self) {
+        if self.save_interface_at.take().is_some()
+            && let Err(error) = Preferences::save_interface(&self.interface)
+        {
+            self.preferences_error =
+                Some(format!("Impossible d’enregistrer l’affichage · {error}"));
+        }
+    }
+
+    fn remember_window_size(&mut self, ctx: &Context) {
+        let (size, maximized, fullscreen) = ctx.input(|input| {
+            (
+                input.viewport_rect().size(),
+                input
+                    .viewport()
+                    .maximized
+                    .unwrap_or(self.interface.maximized),
+                input.viewport().fullscreen.unwrap_or(false),
+            )
+        });
+        let size = [size.x.round(), size.y.round()];
+        let mut changed = self.interface.maximized != maximized;
+        self.interface.maximized = maximized;
+        if !maximized
+            && !fullscreen
+            && size[0] >= MIN_WINDOW_SIZE[0]
+            && size[1] >= MIN_WINDOW_SIZE[1]
+            && size != self.interface.window_size
+        {
+            self.interface.window_size = size;
+            changed = true;
+        }
+        if changed {
+            self.interface_changed(ctx);
+        }
+    }
+
+    fn ordered_items(&mut self, slot: Slot) -> Option<Arc<[usize]>> {
+        let order = self.interface.tables.get(self.column_context(slot)).order;
+        let filters = (slot == Slot::PlaylistTracks && !self.playlist_filters.is_empty())
+            .then_some(&self.playlist_filters);
+        if order.is_original() && filters.is_none() {
+            return None;
+        }
+        let listing = &mut self.listings[slot as usize];
+        if let Some((cached, indices)) = &listing.order
+            && *cached == order
+        {
+            return Some(indices.clone());
+        }
+        let search = filters.map_or_else(String::new, |filters| filters.search.to_lowercase());
+        let indices: Arc<[usize]> = order
+            .items(&listing.items, |item| {
+                filters.is_none_or(|filters| filters.matches(item, &search))
+            })
+            .into();
+        listing.order = Some((order, indices.clone()));
+        Some(indices)
+    }
+
+    fn active_item(&mut self, slot: Slot) -> Option<usize> {
+        let listing = &mut self.listings[slot as usize];
+        if let Some((version, index)) = listing.active
+            && version == self.detail_version
+        {
+            return index;
+        }
+        let index = self
+            .current
+            .as_ref()
+            .and_then(|track| track.position_in(&listing.items));
+        listing.active = Some((self.detail_version, index));
+        index
+    }
+
+    fn choose_playlist(&mut self, item: Item, play: bool, ctx: &Context) {
+        if play {
+            self.pending_playlist = Some(item.id.clone());
+        }
+        let same = self
+            .playlist
+            .as_ref()
+            .is_some_and(|prior| prior.id == item.id);
+        if same && play && !self.listing(Slot::PlaylistTracks).loading {
+            self.pending_playlist = None;
+            self.play_playlist(ctx);
+        } else if !same {
+            if !play {
+                self.pending_playlist = None;
+            }
+            self.selected = None;
+            self.playlist_filters = PlaylistFilters::default();
+            self.playlist_search_input.clear();
+            self.playlist = Some(item);
+            self.load(Slot::PlaylistTracks, true, ctx);
+        }
+    }
+
+    fn request_grid_cover(&mut self, key: CoverKey, ctx: &Context) {
+        if self.grid_covers.contains_key(&key)
+            || self.grid_pending.len() >= 8
+            || !self.grid_pending.insert(key.clone())
+        {
+            return;
+        }
+        let version = self.grid_cover_version;
+        let cache = self.cache.clone();
+        let server = self.server.clone();
+        let fallback = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.cover_fallback(&key));
+        self.background(ctx, move || {
+            let image =
+                library::get_cover(cache.as_ref(), server.as_ref(), &key, fallback.as_ref());
+            Message::GridCover(version, key, image)
+        });
+    }
+
+    fn refresh_catalog_views(&mut self, ctx: &Context) {
+        for slot in [
+            Slot::Artists,
+            Slot::Albums,
+            Slot::Tracks,
+            Slot::Playlists,
+            Slot::PlaylistTracks,
+        ] {
+            self.load(slot, true, ctx);
+        }
+    }
+
+    fn install_catalog(&mut self, catalog: Arc<Catalog>, ctx: &Context) {
+        (self.genres, self.years) = catalog.facets();
+        self.grid_covers.retain(|_, cover| cover.is_some());
+        if self.active_folders().is_some() {
+            let ids = catalog.track_ids();
+            self.keep_synced_tracks(&ids);
+        }
+        self.catalog = Some(catalog);
+        self.rebind_selection();
+        self.selection_key = None;
+        self.refresh_catalog_views(ctx);
+    }
+
+    fn keep_synced_tracks(&mut self, ids: &HashSet<&str>) {
+        let allowed = |track: &Track| match &track.source {
+            TrackSource::Emby(id) => ids.contains(id.as_str()),
+            TrackSource::File(_) => true,
+        };
+        self.queue.retain(allowed);
+        self.history.retain(allowed);
+        self.forward.retain(allowed);
+        self.program.retain(allowed);
+    }
+
+    fn start_sync(&mut self, ctx: &Context) {
+        if self.sync_cancel.is_some() {
+            return;
+        }
+        let (Some(server), Some(cache)) = (self.server.clone(), self.cache.clone()) else {
+            return;
+        };
+        let folders = self.active_folders().cloned();
+        let needs_catalog = self.catalog.is_none();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.sync_cancel = Some(cancelled.clone());
+        self.sync_version += 1;
+        let version = self.sync_version;
+        self.next_sync = None;
+        self.sync_note = Some("Synchronisation Emby en cours…".into());
+        let send = self.send.clone();
+        let progress_ctx = ctx.clone();
+        self.background(ctx, move || {
+            let publish = |message| {
+                let _ = send.send(message);
+                progress_ctx.request_repaint();
+            };
+            let result = (|| -> Result<()> {
+                let catalog = Arc::new(Catalog::fetch(
+                    &server,
+                    folders.as_ref(),
+                    &cancelled,
+                    |note| {
+                        publish(Message::SyncProgress(version, note));
+                    },
+                )?);
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if cache.save(&catalog)? || needs_catalog {
+                    publish(Message::Catalog(version, catalog.clone()));
+                }
+                cache.sync_covers(&catalog, &server, &cancelled, |done, total| {
+                    publish(Message::SyncProgress(
+                        version,
+                        format!("Pochettes Emby · {done}/{total}"),
+                    ));
+                })
+            })();
+            Message::SyncFinished(version, result.map_err(|err| err.to_string()))
+        });
+    }
+
+    fn save_preferences(&mut self) -> bool {
+        let preferences = Preferences {
+            address: self.address.trim().to_string(),
+            token: self.token.trim().to_string(),
+            user: self.user.trim().to_string(),
+            emby_folders: self.emby_folders.clone(),
+            audio: self.settings.clone(),
+            mcp: self.mcp_settings.clone(),
+            playback_modes: self.playback_modes,
+            interface: self.interface.clone(),
+        };
+        self.preferences_error = preferences
+            .save()
+            .err()
+            .map(|err| format!("Impossible d’enregistrer les réglages · {err}"));
+        self.preferences_error.is_none()
+    }
+
+    fn active_folders(&self) -> Option<&Folders> {
+        self.emby_folders.get(self.emby_account.as_ref()?)
+    }
+
+    fn editing_connected_account(&self) -> bool {
+        !self.connecting
+            && self.server.is_some()
+            && Server::from_settings(&self.address, &self.token, &self.user)
+                .ok()
+                .is_some_and(|server| self.emby_account.as_ref() == Some(&server.account_key()))
+    }
+
+    fn browse_folders(&mut self, ctx: &Context) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let parent = self
+            .folder_picker
+            .path
+            .last()
+            .map(|folder| folder.id.clone());
+        self.folder_picker.contents = None;
+        self.folder_picker.version += 1;
+        let version = self.folder_picker.version;
+        self.background(ctx, move || {
+            Message::Folders(
+                version,
+                server
+                    .folders(parent.as_deref())
+                    .map_err(|err| err.to_string()),
+            )
+        });
+    }
+
+    fn open_settings(&mut self, ctx: &Context) {
+        self.draft_audio = self.settings.clone();
+        self.folder_picker.draft = self.active_folders().cloned();
+        self.settings_open = true;
+        #[cfg(windows)]
+        self.refresh_outputs(ctx);
+        self.system_palettes = SystemPalettes::load();
+        self.preview_theme(self.interface.theme, ctx);
+        if self.server.is_some() && !self.connecting {
+            self.folder_picker.path.clear();
+            self.browse_folders(ctx);
+        }
+    }
+
+    fn preview_theme(&mut self, theme: Theme, ctx: &Context) {
+        self.draft_theme = theme;
+        appearance::apply(ctx, theme.palette(&self.system_palettes));
+    }
+
+    fn close_settings(&mut self, ctx: &Context) {
+        self.settings_open = false;
+        self.preview_theme(self.interface.theme, ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn save_settings(&mut self, ctx: &Context) -> bool {
+        let previous_theme = std::mem::replace(&mut self.interface.theme, self.draft_theme);
+        let previous = std::mem::replace(&mut self.settings, self.draft_audio.clone());
+        let before_folders = self.emby_folders.clone();
+        if self.editing_connected_account()
+            && let Some(account) = &self.emby_account
+        {
+            if let Some(draft) = &self.folder_picker.draft {
+                self.emby_folders.insert(account.clone(), draft.clone());
+            } else {
+                self.emby_folders.remove(account);
+            }
+        }
+        if !self.save_preferences() {
+            self.settings = previous;
+            self.emby_folders = before_folders;
+            self.interface.theme = previous_theme;
+            return false;
+        }
+        if self.emby_folders != before_folders {
+            self.switch_folders(ctx);
+        }
+        if previous != self.settings && self.playback.running() {
+            self.restart(self.playback.position(), ctx);
+        }
+        true
+    }
+
+    fn clear_catalog(&mut self) {
+        if let Some(cancelled) = self.sync_cancel.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.sync_version += 1;
+        self.next_sync = None;
+        self.catalog = None;
+        self.shuffle = Shuffle::default();
+        self.playlist_edits.clear();
+        self.genres.clear();
+        self.years.clear();
+        self.genre = None;
+        self.year = None;
+        self.grid_cover_version += 1;
+        self.pending_grid_item = None;
+        self.grid_covers.clear();
+        self.grid_pending.clear();
+        self.grid_order.clear();
+        self.selection_cover_version += 1;
+        self.selection_key = None;
+        self.selection_cover = None;
+        self.selection_info = None;
+        self.selection_error = None;
+        self.artist = None;
+        self.album = None;
+        self.playlist = None;
+        self.pending_playlist = None;
+        self.playlist_filters = PlaylistFilters::default();
+        self.playlist_search_input.clear();
+        self.selected = None;
+        for listing in &mut self.listings {
+            *listing = Listing {
+                version: listing.version + 1,
+                ..Default::default()
+            };
+        }
+    }
+
+    fn switch_folders(&mut self, ctx: &Context) {
+        self.clear_catalog();
+        self.cache = self
+            .cache
+            .take()
+            .map(|cache| cache.with_folders(self.active_folders()));
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        self.sync_note = Some("Chargement des dossiers synchronisés…".into());
+        self.background(ctx, move || {
+            let result = cache.load().map_err(|err| err.to_string());
+            Message::Cached(cache, result)
+        });
+    }
+
+    fn remove_emby_from_pending(&mut self) {
+        let local = |track: &Track| matches!(track.source, TrackSource::File(_));
+        self.queue.retain(local);
+        self.history.retain(local);
+        self.forward.retain(local);
+        self.program.retain(local);
+    }
+
+    fn set_mcp_enabled(&mut self, enabled: bool, ctx: &Context) {
+        self.mcp_error = None;
+        let mut settings = self.mcp_settings.clone();
+        settings.enabled = enabled;
+        let listener = if enabled && self.mcp_listener.is_none() {
+            match mcp::Listener::start(self.send.clone(), ctx.clone()) {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    self.mcp_error = Some(format!("Impossible de lancer le serveur MCP · {error}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if settings.enabled != self.mcp_settings.enabled {
+            let previous = std::mem::replace(&mut self.mcp_settings, settings);
+            if !self.save_preferences() {
+                self.mcp_settings = previous;
+                return;
+            }
+        }
+        if let Some(listener) = listener {
+            self.mcp_listener = Some(listener);
+        } else if !enabled {
+            self.mcp_listener = None;
+        }
+    }
+
+    fn export_mcp(&mut self, kind: mcp_export::Kind, ctx: &Context) {
+        if matches!(self.mcp_export, mcp_export::Status::Choosing) {
+            return;
+        }
+        self.mcp_export = mcp_export::Status::Choosing;
+        self.background(ctx, move || {
+            Message::McpExport(kind.export().map_err(|error| error.to_string()))
+        });
+    }
+
+    fn connect(&mut self, ctx: &Context) {
+        if self.connecting {
+            return;
+        }
+        let server = match Server::from_settings(&self.address, &self.token, &self.user) {
+            Ok(server) => server,
+            Err(err) => {
+                self.connection_error = Some(err.to_string());
+                return;
+            }
+        };
+        self.connection_error = None;
+        self.connecting = true;
+        let account = server.account_key();
+        if self.emby_account.as_ref() != Some(&account) {
+            self.clear_catalog();
+            self.emby_account = Some(account);
+            self.folder_picker.draft = self.active_folders().cloned();
+            self.folder_picker.path.clear();
+            self.folder_picker.contents = None;
+            self.folder_picker.version += 1;
+            self.playlist_dialog = None;
+            self.playlist_busy = false;
+            self.playlist_feedback = None;
+            self.server = None;
+            self.remove_emby_from_pending();
+            if self
+                .current
+                .as_ref()
+                .is_some_and(|track| matches!(track.source, TrackSource::Emby(_)))
+            {
+                self.playback.stop();
+                self.current = None;
+                self.waveform = waveform::Waveform::default();
+                self.follow_playing = false;
+                self.cover = None;
+                self.playing_artwork = None;
+                self.lyrics.clear();
+                self.detail_version += 1;
+                self.loading_details = false;
+            }
+        }
+        let cache = match Cache::for_server(&server) {
+            Ok(cache) => Some(cache.with_folders(self.active_folders())),
+            Err(error) => {
+                self.sync_note = Some(format!("Cache local indisponible · {error}"));
+                None
+            }
+        };
+        self.cache = cache.clone();
+        let cache_to_load = cache.filter(|_| self.catalog.is_none());
+        let send = self.send.clone();
+        let loaded_ctx = ctx.clone();
+        self.background(ctx, move || {
+            if let Some(cache) = cache_to_load {
+                let previous = cache.load().map_err(|err| err.to_string());
+                let _ = send.send(Message::Cached(cache, previous));
+                loaded_ctx.request_repaint();
+            }
+            Message::Connection(server.connect().map_err(|err| err.to_string()))
+        });
+    }
+
+    fn set_server(&mut self, connected: Server, ctx: &Context) {
+        self.connection_error = None;
+        self.server = Some(connected);
+        self.selection_key = None;
+        if self.settings_open {
+            self.browse_folders(ctx);
+        }
+        if self.catalog.is_none() {
+            self.refresh_catalog_views(ctx);
+        }
+        self.start_sync(ctx);
+    }
+
+    fn choose_files(&mut self, ctx: &Context) {
+        if self.choosing_files {
+            return;
+        }
+        self.choosing_files = true;
+        self.background(ctx, || {
+            Message::Files(dialogs::open_audio().map_err(|err| err.to_string()))
+        });
+    }
+
+    fn open_files(&mut self, files: Vec<PathBuf>, ctx: &Context) {
+        let tracks = files
+            .into_iter()
+            .filter(|path| path.is_file())
+            .map(Track::local)
+            .collect();
+        self.play_program(tracks, None, ctx);
+    }
+
+    fn show_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            if tab == Tab::Queue {
+                self.tab_behind_queue = self.tab;
+            }
+            if self.playback_modes.shuffle
+                && tab != Tab::Queue
+                && (self.tab != Tab::Queue || self.tab_behind_queue != tab)
+            {
+                self.forward.clear();
+            }
+            self.tab = tab;
+            self.selected = None;
+            self.pending_grid_item = None;
+        }
+    }
+
+    fn show_library_view(&mut self, view: LibraryView, ctx: &Context) {
+        if view != LibraryView::Tracks && (self.artist.is_some() || self.album.is_some()) {
+            self.select_artist(None, ctx);
+        }
+        self.show_tab(Tab::Library);
+        self.library_view = view;
+        self.pending_grid_item = None;
+    }
+
+    fn select_artist(&mut self, artist: Option<Item>, ctx: &Context) {
+        self.show_library_view(LibraryView::Tracks, ctx);
+        self.artist = artist;
+        self.album = None;
+        self.artist_tracks = self.genre.is_some() || self.year.is_some();
+        self.selected = None;
+        self.search.clear();
+        self.search_input.clear();
+        self.load(Slot::Albums, true, ctx);
+        self.load(Slot::Tracks, true, ctx);
+    }
+
+    fn select_album(&mut self, album: Option<Item>, ctx: &Context) {
+        self.show_library_view(LibraryView::Tracks, ctx);
+        self.album = album;
+        self.selected = None;
+        self.search.clear();
+        self.search_input.clear();
+        self.load(Slot::Tracks, true, ctx);
+    }
+
+    fn open_track_artist(&mut self, track: &Track, ctx: &Context) {
+        let id = track.artist_id.as_deref();
+        let name = track.artist.split(", ").next().unwrap_or_default();
+        let artist = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.artist(id, name))
+            .or_else(|| {
+                self.listing(Slot::Artists)
+                    .items
+                    .iter()
+                    .find(|item| id.map_or_else(|| item.name == name, |id| item.id == id))
+                    .cloned()
+            })
+            .or_else(|| {
+                let id = id.filter(|_| self.active_folders().is_none());
+                id.map(|id| Item {
+                    id: id.into(),
+                    name: name.into(),
+                    ..Default::default()
+                })
+            });
+        if let Some(artist) = artist {
+            self.select_artist(Some(artist), ctx);
+        }
+    }
+
+    fn open_track_album(&mut self, track: &Track, ctx: &Context) {
+        let Some(id) = &track.album_id else {
+            return;
+        };
+        let album = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.album(id))
+            .or_else(|| {
+                self.listing(Slot::Albums)
+                    .items
+                    .iter()
+                    .find(|item| &item.id == id)
+                    .cloned()
+            })
+            .or_else(|| {
+                self.active_folders().is_none().then(|| Item {
+                    id: id.clone(),
+                    name: track.album.clone(),
+                    cached_cover: track.cover.clone(),
+                    ..Default::default()
+                })
+            });
+        if let Some(album) = album {
+            self.select_album(Some(album), ctx);
+        }
+    }
+
+    fn update_selection(&mut self, ctx: &Context) {
+        let item = match self.tab {
+            Tab::Library => self.album.as_ref().or(self.artist.as_ref()),
+            Tab::Playlists => self.playlist.as_ref(),
+            Tab::Queue => None,
+        };
+        let key = item.map(|item| {
+            (
+                item.id.clone(),
+                item.cover().or_else(|| Some(CoverKey::new(&item.id, ""))),
+            )
+        });
+        if key == self.selection_key {
+            return;
+        }
+        self.selection_key = key.clone();
+        self.selection_cover = None;
+        self.selection_info = None;
+        self.selection_error = None;
+        self.selection_cover_version += 1;
+        if let Some((id, cover)) = key {
+            let version = self.selection_cover_version;
+            let cache = self.cache.clone();
+            let server = self.server.clone();
+            let fallback = cover
+                .as_ref()
+                .and_then(|key| self.catalog.as_ref()?.cover_fallback(key));
+            let cover_cache = cache.clone();
+            let cover_server = server.clone();
+            if let Some(cover) = cover {
+                self.background(ctx, move || {
+                    Message::SelectionCover(
+                        version,
+                        library::get_cover(
+                            cover_cache.as_ref(),
+                            cover_server.as_ref(),
+                            &cover,
+                            fallback.as_ref(),
+                        ),
+                    )
+                });
+            }
+            if self.tab != Tab::Playlists {
+                let send = self.send.clone();
+                let view_context = ctx.clone();
+                self.background(ctx, move || {
+                    if let Some(snapshot) = cache
+                        .as_ref()
+                        .and_then(|cache| cache.detail(&id).ok().flatten())
+                    {
+                        let _ = send.send(Message::SelectionInfo(version, Ok(snapshot)));
+                        view_context.request_repaint();
+                    }
+                    let detail = server
+                        .as_ref()
+                        .ok_or("Fiche disponible après connexion à Emby.".to_string())
+                        .and_then(|server| server.details(&id).map_err(|err| err.to_string()));
+                    if let (Ok(detail), Some(cache)) = (&detail, &cache) {
+                        let _ = cache.store_detail(&id, detail);
+                    }
+                    Message::SelectionInfo(version, detail)
+                });
+            }
+        }
+    }
+
+    fn rebind_selection(&mut self) {
+        if let Some(catalog) = &self.catalog {
+            self.artist = self
+                .artist
+                .as_ref()
+                .and_then(|item| catalog.artist(Some(&item.id), &item.name));
+            self.album = self.album.as_ref().and_then(|item| catalog.album(&item.id));
+            self.playlist = self.playlist.as_ref().and_then(|item| {
+                catalog.playlist(&item.id).or_else(|| {
+                    self.playlist_edits
+                        .contains_key(&item.id)
+                        .then(|| item.clone())
+                })
+            });
+        }
+    }
+
+    fn listing_program(
+        &mut self,
+        slot: Slot,
+        selected: Option<usize>,
+    ) -> (Vec<Track>, Option<usize>) {
+        let order = self.ordered_items(slot);
+        let items = &self.listing(slot).items;
+        let order = order.as_deref();
+        let mut tracks = Vec::new();
+        let mut selected_track = None;
+        for row in 0..order.map_or(items.len(), <[usize]>::len) {
+            let item = &items[order.map_or(row, |order| order[row])];
+            if item.is_audio() {
+                if selected == Some(row) {
+                    selected_track = Some(tracks.len());
+                }
+                tracks.push(Track::from(item));
+            }
+        }
+        (tracks, selected_track)
+    }
+
+    fn play_from_listing(&mut self, slot: Slot, row: usize, ctx: &Context) {
+        if self.playback_modes.shuffle {
+            let order = self.ordered_items(slot);
+            let index = order
+                .as_deref()
+                .map_or(Some(row), |indices| indices.get(row).copied());
+            if let Some(track) = index
+                .and_then(|index| self.listing(slot).items.get(index))
+                .filter(|item| item.is_audio())
+                .map(Track::from)
+            {
+                self.program = Program::default();
+                self.shuffle = Shuffle::default();
+                self.play_direct(track, ctx);
+            }
+            return;
+        }
+        let (tracks, selected) = self.listing_program(slot, Some(row));
+        self.play_program(tracks, selected, ctx);
+    }
+
+    fn play_playlist(&mut self, ctx: &Context) {
+        if self.playback_modes.shuffle {
+            self.shuffle = Shuffle::default();
+            if let Some(track) = self.draw_visible_track(Slot::PlaylistTracks, None) {
+                self.program = Program::default();
+                self.play_direct(track, ctx);
+            }
+            return;
+        }
+        let (tracks, _) = self.listing_program(Slot::PlaylistTracks, None);
+        self.play_program(tracks, None, ctx);
+    }
+
+    fn play_program(&mut self, tracks: Vec<Track>, selected: Option<usize>, ctx: &Context) {
+        if tracks.is_empty() {
+            return;
+        }
+        let shuffle = self.playback_modes.shuffle;
+        let first = selected.unwrap_or_else(|| {
+            if shuffle {
+                random_index(tracks.len())
+            } else {
+                0
+            }
+        });
+        let track = tracks[first].clone();
+        self.program = if shuffle && matches!(track.source, TrackSource::Emby(_)) {
+            Program::default()
+        } else {
+            Program::new(tracks, Some(first), shuffle)
+        };
+        self.shuffle = Shuffle::default();
+        self.play_direct(track, ctx);
+    }
+
+    fn play_direct(&mut self, track: Track, ctx: &Context) {
+        self.forward.clear();
+        self.play(track, ctx);
+    }
+
+    fn main_slot(&self) -> Slot {
+        let tab = if self.tab == Tab::Queue {
+            self.tab_behind_queue
+        } else {
+            self.tab
+        };
+        if tab == Tab::Playlists && self.playlist.is_some() {
+            Slot::PlaylistTracks
+        } else {
+            Slot::Tracks
+        }
+    }
+
+    fn shuffles_visible_tracks(&self) -> bool {
+        self.playback_modes.shuffle
+            && (self.program.is_empty() || !self.program.contains_only_local_files())
+    }
+
+    fn shuffle_selection(&self, slot: Slot) -> ShuffleSelection {
+        ShuffleSelection {
+            query: self.listing_query(slot).unwrap(),
+            filters: (slot == Slot::PlaylistTracks).then(|| self.playlist_filters.clone()),
+        }
+    }
+
+    fn draw_visible_track(&mut self, slot: Slot, current: Option<&str>) -> Option<Track> {
+        let selection = self.shuffle_selection(slot);
+        self.shuffle
+            .choose(
+                selection,
+                &self.listings[slot as usize].items,
+                current,
+                self.playback_modes.repeat,
+            )
+            .map(Track::from)
+    }
+
+    fn waiting_for_visible_tracks(&self) -> bool {
+        let listing = self.listing(self.main_slot());
+        self.awaiting_scoped_catalog() || (listing.loading && listing.items.is_empty())
+    }
+
+    fn current_emby_id(&self) -> Option<&str> {
+        match &self.current.as_ref()?.source {
+            TrackSource::Emby(id) => Some(id),
+            TrackSource::File(_) => None,
+        }
+    }
+
+    fn awaiting_scoped_catalog(&self) -> bool {
+        self.active_folders().is_some() && self.catalog.is_none()
+    }
+
+    fn can_use_program(&self) -> bool {
+        !self.awaiting_scoped_catalog()
+            || self
+                .forward
+                .last()
+                .or_else(|| self.queue.front())
+                .map_or_else(
+                    || self.program.contains_only_local_files(),
+                    |track| matches!(track.source, TrackSource::File(_)),
+                )
+    }
+
+    fn can_go_next(&self) -> bool {
+        if !self.can_use_program() {
+            return false;
+        }
+        if !self.queue.is_empty() || !self.forward.is_empty() {
+            return true;
+        }
+        let slot = self.main_slot();
+        let items = &self.listing(slot).items;
+        if self.shuffles_visible_tracks() {
+            return self.waiting_for_visible_tracks()
+                || self.shuffle.can_advance(
+                    &self.shuffle_selection(slot),
+                    items,
+                    self.current_emby_id(),
+                    self.playback_modes.repeat,
+                );
+        }
+        self.program.can_advance(self.playback_modes.repeat)
+            || (self.program.is_empty() && items.iter().any(Item::is_audio))
+    }
+
+    fn set_shuffle(&mut self, shuffle: bool) {
+        self.set_playback_modes(PlaybackModes {
+            shuffle,
+            ..self.playback_modes
+        });
+    }
+
+    fn set_repeat(&mut self, repeat: RepeatMode) {
+        self.set_playback_modes(PlaybackModes {
+            repeat,
+            ..self.playback_modes
+        });
+    }
+
+    fn set_playback_modes(&mut self, modes: PlaybackModes) {
+        if self.playback_modes == modes {
+            return;
+        }
+        if self.playback_modes.shuffle != modes.shuffle {
+            self.shuffle = Shuffle::default();
+            if !modes.shuffle && self.shuffles_visible_tracks() {
+                self.program = Program::default();
+            }
+        }
+        self.playback_modes = modes;
+        if let Err(error) = Preferences::save_playback_modes(modes) {
+            let message = format!("Impossible d’enregistrer les modes de lecture · {error}");
+            self.preferences_error = Some(message.clone());
+            self.error = Some(message);
+        }
+    }
+
+    fn start_automatically(&mut self, ctx: &Context) {
+        let Some(pending) = &self.startup_session else {
+            return;
+        };
+        if self.awaiting_scoped_catalog()
+            || (pending.current.is_none()
+                && pending.queue.is_empty()
+                && pending.program.is_empty()
+                && self.catalog.is_none()
+                && self.sync_cancel.is_some())
+            || (self.server.is_none()
+                && (self.connecting && pending.emby_account.is_some()
+                    || pending
+                        .current
+                        .as_ref()
+                        .is_some_and(|track| matches!(track.source, TrackSource::Emby(_)))))
+        {
+            return;
+        }
+        let mut session = self.startup_session.take().unwrap();
+        session.keep_available(self.server.as_ref());
+        if let Some(catalog) = self
+            .catalog
+            .as_ref()
+            .filter(|_| self.active_folders().is_some())
+        {
+            let ids = catalog.track_ids();
+            session.retain_tracks(|track| match &track.source {
+                TrackSource::Emby(id) => ids.contains(id.as_str()),
+                TrackSource::File(_) => true,
+            });
+        }
+        if self.queue.is_empty() {
+            self.queue = std::mem::take(&mut session.queue);
+        }
+        self.history = std::mem::take(&mut session.history);
+        self.program = std::mem::take(&mut session.program);
+        if let Some(track) = session.current.take() {
+            let position = session.resume_position(&track);
+            self.set_track(track, position, ctx);
+        } else {
+            self.next(ctx);
+            if self.current.is_none() {
+                session.queue = std::mem::take(&mut self.queue);
+                session.history = std::mem::take(&mut self.history);
+                session.program = std::mem::take(&mut self.program);
+                if session.program.is_empty() {
+                    self.startup_session = Some(session);
+                }
+            }
+        }
+    }
+
+    fn save_listening_session(&mut self) -> Result<()> {
+        if self.current.is_none() && self.queue.is_empty() {
+            return Ok(());
+        }
+        let mut current = self.current.take();
+        if let Some(track) = &mut current {
+            track.duration = self.playback.duration;
+        }
+        let position = self.playback.position();
+        self.playback.stop();
+        ListeningSession::new(
+            self.server.as_ref().map(Server::account_key),
+            current,
+            std::mem::take(&mut self.queue),
+            std::mem::take(&mut self.program),
+            std::mem::take(&mut self.history),
+            position,
+        )
+        .save()
+    }
+
+    fn play(&mut self, track: Track, ctx: &Context) {
+        if let Some(previous) = self.current.take() {
+            self.history.push(previous);
+        }
+        self.set_track(track, 0.0, ctx);
+    }
+
+    fn set_track(&mut self, track: Track, position: f64, ctx: &Context) {
+        self.startup_session = None;
+        self.waiting_for_shuffle = false;
+        self.detail_version += 1;
+        self.follow_playing = true;
+        self.cover = None;
+        self.playing_artwork = None;
+        self.requested_playing_cover = false;
+        self.lyrics.clear();
+        self.lyric_line = None;
+        self.loading_details = true;
+        self.pending_seek = None;
+        self.playback.duration = track.duration;
+        self.current = Some(track.clone());
+        self.restart(position, ctx);
+        self.waveform.load(&track.source, self.server.as_ref(), ctx);
+        let server = self.server.clone();
+        let cache = self.cache.clone();
+        let fallback = track
+            .cover
+            .as_ref()
+            .and_then(|key| self.catalog.as_ref()?.cover_fallback(key));
+        let version = self.detail_version;
+        self.background(ctx, move || {
+            Message::Details(
+                version,
+                Details::load(&track, server.as_ref(), cache.as_ref(), fallback.as_ref()),
+            )
+        });
+    }
+
+    fn restart(&mut self, position: f64, ctx: &Context) {
+        self.waiting_for_shuffle = false;
+        self.error = None;
+        if let Some(track) = &self.current {
+            let position = if self.playback.duration > 0.0 {
+                position.min((self.playback.duration - 0.05).max(0.0))
+            } else {
+                position
+            };
+            if let Err(err) =
+                self.playback
+                    .start(track, self.server.as_ref(), &self.settings, position, ctx)
+            {
+                self.playback.stop();
+                self.error = Some(err.to_string());
+            }
+        }
+    }
+
+    fn stop_playback(&mut self) {
+        self.startup_session = None;
+        self.waiting_for_shuffle = false;
+        self.playback.stop();
+        self.error = None;
+        self.pending_seek = None;
+    }
+
+    fn toggle_playback(&mut self, ctx: &Context) {
+        self.waiting_for_shuffle = false;
+        if self.playback.running() {
+            self.playback.pause_at(self.playback.position());
+        } else if self.current.is_some() {
+            let position = if self.playback.paused {
+                self.playback.position()
+            } else {
+                0.0
+            };
+            self.restart(position, ctx);
+        } else {
+            self.next(ctx);
+        }
+    }
+
+    fn next(&mut self, ctx: &Context) {
+        self.waiting_for_shuffle = false;
+        if !self.can_use_program() {
+            self.waiting_for_shuffle =
+                self.shuffles_visible_tracks() && self.waiting_for_visible_tracks();
+            return;
+        }
+        let track = self
+            .forward
+            .pop()
+            .or_else(|| self.queue.pop_front())
+            .or_else(|| {
+                if self.shuffles_visible_tracks() {
+                    if self.waiting_for_visible_tracks() {
+                        self.waiting_for_shuffle = true;
+                        return None;
+                    }
+                    let slot = self.main_slot();
+                    let current = self.current_emby_id().map(str::to_owned);
+                    self.draw_visible_track(slot, current.as_deref())
+                } else {
+                    if self.program.is_empty() {
+                        let (tracks, _) = self.listing_program(self.main_slot(), None);
+                        let selected = self.current.as_ref().and_then(|current| {
+                            tracks.iter().position(|track| {
+                                track.source == current.source
+                                    && track.playlist_item_id == current.playlist_item_id
+                            })
+                        });
+                        self.program = Program::new(tracks, selected, false);
+                    }
+                    self.program
+                        .next(self.playback_modes.shuffle, self.playback_modes.repeat)
+                }
+            });
+        if let Some(track) = track {
+            self.play(track, ctx);
+        }
+    }
+
+    fn finish_track(&mut self, ctx: &Context) {
+        if self.playback_modes.repeat == RepeatMode::One && self.current.is_some() {
+            self.restart(0.0, ctx);
+        } else {
+            self.next(ctx);
+        }
+    }
+
+    fn previous(&mut self, ctx: &Context) {
+        if self.playback.position() > 3.0 {
+            self.restart(0.0, ctx);
+        } else if !self.awaiting_scoped_catalog()
+            && let Some(track) = self.history.pop()
+        {
+            if let Some(current) = self.current.take() {
+                self.forward.push(current);
+            }
+            self.set_track(track, 0.0, ctx);
+        }
+    }
+
+    fn seek(&mut self, position: f64, ctx: &Context) {
+        if self.playback.running() {
+            self.restart(position, ctx);
+        } else {
+            self.playback.pause_at(position);
+        }
+    }
+}
+
+fn random_index(length: usize) -> usize {
+    let mut bytes = [0; 8];
+    let _ = getrandom::fill(&mut bytes);
+    (u64::from_ne_bytes(bytes) % length as u64) as usize
+}
+
+impl eframe::App for Desktop {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.waveform.poll();
+        while let Ok(message) = self.receive.try_recv() {
+            match message {
+                Message::MediaKey(action) => self.handle_media_key(action, ctx),
+                Message::Mcp(call) => self.handle_mcp(call, ctx),
+                Message::McpCompleted(completed) => self.finish_mcp(*completed, ctx),
+                Message::PlaylistEdited(completed) => self.finish_playlist_edit(completed, ctx),
+                Message::McpExport(result) => {
+                    self.mcp_export = match result {
+                        Ok(Some(path)) => mcp_export::Status::Saved(path),
+                        Ok(None) => mcp_export::Status::Idle,
+                        Err(error) => mcp_export::Status::Failed(error),
+                    };
+                }
+                Message::Connection(result) => {
+                    self.connecting = false;
+                    match result {
+                        Ok(server) => self.set_server(server, ctx),
+                        Err(error) => {
+                            if self.server.is_none()
+                                && self.catalog.is_some()
+                                && !error.starts_with("HTTP 401")
+                                && !error.starts_with("HTTP 403")
+                            {
+                                self.next_sync = Some(Instant::now() + Duration::from_secs(60));
+                            }
+                            self.connection_error = Some(error);
+                        }
+                    }
+                }
+                Message::Folders(version, result) => {
+                    if self.folder_picker.version == version {
+                        self.folder_picker.contents = Some(result);
+                    }
+                }
+                Message::Cached(cache, result) if self.cache.as_ref() == Some(&cache) => {
+                    match result {
+                        Ok(Some(catalog)) if self.catalog.is_none() => {
+                            self.install_catalog(Arc::new(catalog), ctx);
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.sync_note = Some(format!("Cache local · {error}")),
+                    }
+                    if self.next_sync.is_none() {
+                        self.start_sync(ctx);
+                    }
+                }
+                Message::Cached(..) => {}
+                Message::Catalog(version, catalog) if version == self.sync_version => {
+                    self.playlist_edits.retain(|_, edited| *edited >= version);
+                    self.install_catalog(catalog, ctx);
+                }
+                Message::SyncProgress(version, note) if version == self.sync_version => {
+                    self.sync_note = Some(note);
+                }
+                Message::SyncFinished(version, result) if version == self.sync_version => {
+                    self.sync_cancel = None;
+                    self.next_sync = Some(Instant::now() + SYNC_INTERVAL);
+                    self.sync_note = Some(match result {
+                        Ok(()) => "Bibliothèque synchronisée".to_string(),
+                        Err(error) => {
+                            eprintln!("Synchronisation Emby · {error}");
+                            format!("Synchronisation Emby · {error}")
+                        }
+                    });
+                }
+                Message::Catalog(..) | Message::SyncProgress(..) | Message::SyncFinished(..) => {}
+                Message::Page(slot, version, page) => {
+                    let listing = &mut self.listings[slot as usize];
+                    if listing.version != version {
+                        continue;
+                    }
+                    listing.loading = false;
+                    match page {
+                        Ok(page) => {
+                            let count = page.items.len();
+                            listing.items.extend(page.items);
+                            if slot == Slot::Playlists
+                                && let Some(active) = &mut self.playlist
+                                && let Some(updated) = listing
+                                    .items
+                                    .iter()
+                                    .find(|playlist| playlist.id == active.id)
+                            {
+                                *active = updated.clone();
+                            }
+                            if slot == Slot::PlaylistTracks {
+                                listing.facets = PlaylistFacets::from_items(&listing.items);
+                            }
+                            listing.order = None;
+                            listing.active = None;
+                            listing.total = page.total_record_count;
+                            listing.more = count > 0
+                                && listing.total.map_or(count == PAGE_SIZE, |total| {
+                                    listing.items.len() < total
+                                });
+                        }
+                        Err(error) => listing.error = Some(error),
+                    }
+                    if matches!(slot, Slot::PlaylistTracks)
+                        && self.pending_playlist.as_ref().is_some_and(|id| {
+                            self.playlist
+                                .as_ref()
+                                .is_some_and(|playlist| &playlist.id == id)
+                        })
+                    {
+                        self.pending_playlist = None;
+                        self.play_playlist(ctx);
+                    }
+                }
+                Message::Details(version, details) if version == self.detail_version => {
+                    self.cover = details
+                        .cover
+                        .map(|cover| ctx.load_texture("Pochette", cover, TextureOptions::LINEAR));
+                    self.playing_artwork = details.artwork;
+                    self.lyrics = details.lyrics;
+                    self.loading_details = false;
+                }
+                Message::Details(..) => {}
+                Message::LargeCover(version, image) => self.finish_artwork(version, image, ctx),
+                Message::PlayingCover(version, image) if version == self.detail_version => {
+                    if let Some(image) = image
+                        && self.cover.as_ref().is_none_or(|cover| {
+                            image.size[0].max(image.size[1]) > cover.size()[0].max(cover.size()[1])
+                        })
+                    {
+                        self.cover = Some(ctx.load_texture(
+                            "Pochette en haute définition",
+                            image,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                Message::PlayingCover(..) => {}
+                Message::SelectionCover(version, image)
+                    if version == self.selection_cover_version =>
+                {
+                    self.selection_cover = image.map(|cover| {
+                        ctx.load_texture("Pochette de la sélection", cover, TextureOptions::LINEAR)
+                    });
+                }
+                Message::SelectionCover(..) => {}
+                Message::GridCover(version, key, image) => {
+                    if version == self.grid_cover_version {
+                        self.grid_pending.remove(&key);
+                        if self.grid_order.len() >= 160
+                            && let Some(previous) = self.grid_order.pop_front()
+                        {
+                            self.grid_covers.remove(&previous);
+                        }
+                        self.grid_order.push_back(key.clone());
+                        self.grid_covers.insert(
+                            key,
+                            image.map(|image| {
+                                ctx.load_texture(
+                                    "Image de la bibliothèque",
+                                    image,
+                                    TextureOptions::LINEAR,
+                                )
+                            }),
+                        );
+                    }
+                }
+
+                Message::SelectionInfo(version, info)
+                    if version == self.selection_cover_version =>
+                {
+                    match info {
+                        Ok(info) => {
+                            self.selection_info = Some(info);
+                            self.selection_error = None;
+                        }
+                        Err(error) => self.selection_error = Some(error),
+                    }
+                }
+                Message::SelectionInfo(..) => {}
+                #[cfg(not(windows))]
+                Message::Outputs(Ok(outputs)) => {
+                    self.outputs = outputs;
+                    self.output_error = None;
+                }
+                #[cfg(not(windows))]
+                Message::Outputs(Err(error)) => self.output_error = Some(error),
+                #[cfg(windows)]
+                Message::WindowsOutputs(backend, result) => {
+                    let current = if self.settings_open {
+                        self.draft_audio.backend
+                    } else {
+                        self.settings.backend
+                    };
+                    if backend == current {
+                        match result {
+                            Ok(outputs) => {
+                                self.outputs = outputs;
+                                self.output_error = None;
+                            }
+                            Err(error) => {
+                                self.outputs.clear();
+                                self.output_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                Message::Files(files) => {
+                    self.choosing_files = false;
+                    match files {
+                        Ok(files) => self.open_files(files, ctx),
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+            }
+        }
+        if let Some(save_at) = self.save_interface_at {
+            let remaining = save_at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.save_interface();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        if let Some(next) = self.next_sync {
+            let remaining = next.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.next_sync = None;
+                if self.server.is_some() {
+                    self.start_sync(ctx);
+                } else {
+                    self.connect(ctx);
+                }
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        if self.waiting_for_shuffle
+            && (!self.shuffles_visible_tracks() || !self.waiting_for_visible_tracks())
+        {
+            self.next(ctx);
+            if !self.playback.running() && !self.waiting_for_shuffle {
+                self.playback.release_clock();
+            }
+        }
+        if let Some(result) = self.playback.poll() {
+            match result {
+                Ok(()) => {
+                    self.finish_track(ctx);
+                    if !self.playback.running()
+                        && (!self.waiting_for_shuffle || self.awaiting_scoped_catalog())
+                    {
+                        self.playback.release_clock();
+                    }
+                }
+                Err(err) => {
+                    self.playback.stop();
+                    self.waiting_for_shuffle = false;
+                    self.error = Some(err.to_string());
+                }
+            }
+        }
+        if self.playback.running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if !self.settings_open {
+            let dropped = ctx.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .collect()
+            });
+            self.open_files(dropped, ctx);
+            if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::O)) {
+                self.choose_files(ctx);
+            }
+        }
+        self.start_automatically(ctx);
+        if let Some(media_keys) = &self.media_keys {
+            media_keys.update(self);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_interface();
+        if let Err(error) = self.save_listening_session() {
+            eprintln!("Impossible d’enregistrer la session de lecture Rumby · {error}");
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.remember_window_size(ui.ctx());
+        self.show(ui);
+        if let Some(media_keys) = &self.media_keys {
+            media_keys.update(self);
+        }
+    }
+}
