@@ -394,8 +394,10 @@ fn lyrics_view(
     scroll: Scroll,
 ) -> egui::scroll_area::ScrollAreaOutput<Option<f32>> {
     ui.spacing_mut().scroll.fade.strength = 0.0;
-    let width = ui.available_width();
-    let font_size = (width * 0.0364).clamp(19.0, 41.0);
+    const REFERENCE_WIDTH: f32 = 1920.0;
+    const REFERENCE_FONT_SIZE: f32 = 41.0;
+    let window_width = ui.ctx().content_rect().width();
+    let font_size = (REFERENCE_FONT_SIZE * window_width / REFERENCE_WIDTH).max(1.0);
     let padding = ((ui.available_height() - font_size * 1.4) * 0.5).max(0.0);
     let colors = palette(ui);
     let animated = matches!(scroll, Scroll::Center(_, animation) if animation.duration.max > 0.0);
@@ -589,6 +591,51 @@ mod tests {
     }
 
     #[test]
+    fn karaoke_text_scales_with_window_width() {
+        let ctx = Context::default();
+        let lyrics = [Lyric {
+            time: None,
+            text: "Vers de référence".into(),
+        }];
+        for (width, height, expected) in [
+            (1280.0, 720.0, 41.0 * 2.0 / 3.0),
+            (1920.0, 1080.0, 41.0),
+            (2560.0, 1440.0, 41.0 * 4.0 / 3.0),
+            (3840.0, 2160.0, 82.0),
+        ] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width * 0.8);
+                    lyrics_view(
+                        ui,
+                        &lyrics,
+                        None,
+                        Scroll::Center(None, ScrollAnimation::none()),
+                    );
+                },
+            );
+            let size = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == lyrics[0].text => {
+                        Some(text.galley.job.sections[0].format.font_id.size)
+                    }
+                    _ => None,
+                })
+                .expect("paroles visibles");
+            assert!(
+                (size - expected).abs() < 0.1,
+                "{width}: {size} au lieu de {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn untimed_playback_keeps_manual_scroll_correction() {
         let ctx = Context::default();
         let lyrics: Vec<_> = (0..36)
@@ -716,7 +763,7 @@ mod tests {
         }
         for text in visible {
             let format = &text.galley.job.sections[0].format;
-            assert!((26.0..28.0).contains(&format.font_id.size));
+            assert!((19.0..19.5).contains(&format.font_id.size));
             assert_eq!(format.color.a(), 255);
         }
         let style = ctx.global_style();
