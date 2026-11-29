@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use super::appearance::{self, palette};
 use super::artwork::paint_fit;
-use super::columns::{Column as TrackColumn, ColumnContext, Columns, TrackOrder};
+use super::columns::{ArtistAlbumOrder, Column as TrackColumn, ColumnContext, Columns, TrackOrder};
 use super::controls::{Icon, IconButtonStyle, icon_button, seek_slider};
 use super::filters::{Filter, PlaylistFilters};
 use super::library::{Artwork, Item, Track, TrackSource};
@@ -25,7 +25,12 @@ fn filter_return<const N: usize>(
     if filters.iter().all(|(_, value)| value.is_none()) {
         return false;
     }
-    let reset = ui.add(accent(ui, title)).clicked();
+    let reset = back_button(ui, title, false).clicked();
+    filter_labels(ui, filters);
+    reset
+}
+
+fn filter_labels<const N: usize>(ui: &mut Ui, filters: [(Filter, Option<&str>); N]) {
     for (filter, value) in filters {
         if let Some(value) = value {
             ui.label(
@@ -33,7 +38,106 @@ fn filter_return<const N: usize>(
             );
         }
     }
-    reset
+}
+
+const BACK_TO_LIBRARY: &str = "Bibliothèque";
+const BACK_TO_ARTIST: &str = "Artiste";
+const BACK_TO_PLAYLIST: &str = "Playlist";
+
+#[derive(Clone, Copy)]
+enum LibraryPage {
+    Collection(LibraryView),
+    Filtered,
+    Artist {
+        tracks: bool,
+        order: ArtistAlbumOrder,
+    },
+    ArtistAlbum,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LibraryNavigation {
+    Library,
+    Artist,
+    Tab(LibraryView),
+    ArtistTracks(bool),
+    AlbumOrder(ArtistAlbumOrder),
+}
+
+fn library_header(ui: &mut Ui, page: LibraryPage) -> Option<LibraryNavigation> {
+    if let LibraryPage::Collection(current) = page {
+        let mut selected = None;
+        for (view, label) in [
+            (LibraryView::Tracks, "Titres"),
+            (LibraryView::Artists, "Artistes"),
+            (LibraryView::Albums, "Albums"),
+        ] {
+            if ui.selectable_label(current == view, label).clicked() && current != view {
+                selected = Some(LibraryNavigation::Tab(view));
+            }
+        }
+        return selected;
+    }
+
+    let compact =
+        matches!(page, LibraryPage::Artist { tracks: false, .. }) && ui.available_width() < 340.0;
+    let back = back_button(ui, BACK_TO_LIBRARY, compact)
+        .clicked()
+        .then_some(LibraryNavigation::Library);
+    let selected = match page {
+        LibraryPage::ArtistAlbum => back_button(ui, BACK_TO_ARTIST, false)
+            .clicked()
+            .then_some(LibraryNavigation::Artist),
+        LibraryPage::Artist { tracks, mut order } => {
+            let mut show_tracks = tracks;
+            ui.selectable_value(&mut show_tracks, false, "Albums");
+            ui.selectable_value(&mut show_tracks, true, "Titres");
+            let mut selected =
+                (show_tracks != tracks).then_some(LibraryNavigation::ArtistTracks(show_tracks));
+            if !show_tracks {
+                let previous = order;
+                ui.label("Tri");
+                ComboBox::from_id_salt("artist-album-sort")
+                    .width(68.0)
+                    .selected_text(order.label())
+                    .show_ui(ui, |ui| {
+                        for option in [ArtistAlbumOrder::Name, ArtistAlbumOrder::Year] {
+                            ui.selectable_value(&mut order, option, option.label());
+                        }
+                    });
+                if order != previous {
+                    selected = Some(LibraryNavigation::AlbumOrder(order));
+                }
+            }
+            selected
+        }
+        _ => None,
+    };
+    back.or(selected)
+}
+
+fn back_button(ui: &mut Ui, label: &str, compact: bool) -> egui::Response {
+    let colors = palette(ui);
+    let arrow_id = ui.id().with(("back-arrow", label));
+    let arrow = egui::Atom::custom(arrow_id, Vec2::splat(14.0));
+    let button = if compact {
+        Button::new(arrow)
+    } else {
+        Button::new((arrow, RichText::new(label).strong().color(colors.on_accent)))
+    };
+    let result = button.fill(colors.accent).atom_ui(ui);
+    if let Some(rect) = result.rect(arrow_id) {
+        let rect = rect.shrink(1.0);
+        ui.painter().arrow(
+            rect.right_center(),
+            egui::vec2(-rect.width(), 0.0),
+            Stroke::new(1.6_f32, colors.on_accent),
+        );
+    }
+    result.response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    result.response.on_hover_text(label)
 }
 
 fn filter_options<T: Clone + Display>(ui: &mut Ui, filter: Filter, values: &[T]) -> Option<T> {
@@ -599,11 +703,10 @@ impl Desktop {
             .total
             .or_else(|| (!list.items.is_empty()).then_some(list.items.len()))?;
         let count = match slot {
-            Slot::Artists => {
-                matching_names(&list.items, &self.artist_search).map_or(total, Iterator::count)
-            }
+            Slot::Artists => matching_names(&list.items, &self.artist_search, None)
+                .map_or(total, Iterator::count),
             Slot::Albums => {
-                matching_names(&list.items, &self.album_search).map_or(total, Iterator::count)
+                matching_names(&list.items, &self.album_search, None).map_or(total, Iterator::count)
             }
             _ => total,
         };
@@ -632,22 +735,43 @@ impl Desktop {
         }
         if self.tab == Tab::Library {
             ui.horizontal(|ui| {
-                for (view, label) in [
-                    (LibraryView::Tracks, "Titres"),
-                    (LibraryView::Artists, "Artistes"),
-                    (LibraryView::Albums, "Albums"),
-                ] {
-                    if ui
-                        .selectable_label(self.library_view == view, label)
-                        .clicked()
-                        && self.library_view != view
-                    {
-                        self.show_library_view(view, ctx);
+                let page = if self.is_artist_overview() {
+                    LibraryPage::Artist {
+                        tracks: self.artist_tracks,
+                        order: self.interface.artist_album_order,
                     }
+                } else if self.library_view == LibraryView::Tracks && self.library_is_filtered() {
+                    if self.album.is_some() && self.artist.is_some() {
+                        LibraryPage::ArtistAlbum
+                    } else {
+                        LibraryPage::Filtered
+                    }
+                } else {
+                    LibraryPage::Collection(self.library_view)
+                };
+                match library_header(ui, page) {
+                    Some(LibraryNavigation::Library) => {
+                        self.genre = None;
+                        self.year = None;
+                        self.select_artist(None, ctx);
+                    }
+                    Some(LibraryNavigation::Artist) => self.select_album(None, ctx),
+                    Some(LibraryNavigation::Tab(view)) => self.show_library_view(view, ctx),
+                    Some(LibraryNavigation::ArtistTracks(tracks)) => {
+                        self.artist_tracks = tracks;
+                        self.pending_grid_item = None;
+                    }
+                    Some(LibraryNavigation::AlbumOrder(order)) => {
+                        self.interface.artist_album_order = order;
+                        self.pending_grid_item = None;
+                        self.interface_changed(ctx);
+                    }
+                    None => {}
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(count) = self.library_count() {
-                        ui.label(muted(ui, count));
+                        ui.add(Label::new(muted(ui, &count)).truncate())
+                            .on_hover_text(count);
                     }
                     self.sync_button(ui, ctx);
                     if let Some(note) = &self.sync_note {
@@ -694,7 +818,7 @@ impl Desktop {
             }
         }
         match slot {
-            Slot::Tracks => self.library_filter_bar(ui, ctx),
+            Slot::Tracks => self.library_filter_labels(ui),
             Slot::PlaylistTracks => self.playlist_filter_bar(ui),
             _ => {}
         }
@@ -736,29 +860,17 @@ impl Desktop {
             ));
         }
         if matches!(slot, Slot::Artists | Slot::Albums) {
-            self.item_grid(ui, slot, ctx);
+            self.item_grid(ui, slot, None, ctx);
             return;
         }
         self.selection_overview(ui);
-        if self.is_artist_overview() {
-            ui.horizontal(|ui| {
-                let albums = ui.selectable_value(&mut self.artist_tracks, false, "Albums");
-                let titles = ui.selectable_value(&mut self.artist_tracks, true, "Titres");
-                if albums.changed() || titles.changed() {
-                    self.pending_grid_item = None;
-                }
-            });
-            if !self.artist_tracks {
-                self.item_grid(ui, Slot::Albums, ctx);
-                return;
-            }
-        }
-        if self.tab == Tab::Library
-            && self.album.is_some()
-            && self.artist.is_some()
-            && ui.button("Retour à l’artiste").clicked()
-        {
-            self.select_album(None, ctx);
+        if self.is_artist_overview() && !self.artist_tracks {
+            self.item_grid(
+                ui,
+                Slot::Albums,
+                Some(self.interface.artist_album_order),
+                ctx,
+            );
             return;
         }
         let order = self.ordered_items(slot);
@@ -957,7 +1069,18 @@ impl Desktop {
         }
     }
 
-    fn library_filter_bar(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn library_is_filtered(&self) -> bool {
+        self.artist.is_some()
+            || self.album.is_some()
+            || self.genre.is_some()
+            || self.year.is_some()
+            || !self.search.is_empty()
+    }
+
+    fn library_filter_labels(&self, ui: &mut Ui) {
+        if !self.library_is_filtered() {
+            return;
+        }
         let year = self.year.map(|year| year.to_string());
         let filters = [
             (
@@ -975,17 +1098,7 @@ impl Desktop {
                 Some(self.search.as_str()).filter(|text| !text.is_empty()),
             ),
         ];
-        if filters.iter().all(|(_, value)| value.is_none()) {
-            return;
-        }
-        if ui
-            .horizontal_wrapped(|ui| filter_return(ui, "← Retour à la bibliothèque", filters))
-            .inner
-        {
-            self.genre = None;
-            self.year = None;
-            self.select_artist(None, ctx);
-        }
+        ui.horizontal_wrapped(|ui| filter_labels(ui, filters));
     }
 
     fn playlist_filter_bar(&mut self, ui: &mut Ui) {
@@ -1018,7 +1131,7 @@ impl Desktop {
             let year = filters.year.map(|year| year.to_string());
             reset = filter_return(
                 ui,
-                "← Retour à la playlist",
+                BACK_TO_PLAYLIST,
                 [
                     (Filter::Artist, filters.artist.as_deref()),
                     (Filter::Album, filters.album.as_deref()),
@@ -1159,7 +1272,14 @@ impl Desktop {
         }
     }
 
-    fn item_grid(&mut self, ui: &mut Ui, slot: Slot, ctx: &Context) {
+    fn item_grid(
+        &mut self,
+        ui: &mut Ui,
+        slot: Slot,
+        album_order: Option<ArtistAlbumOrder>,
+        ctx: &Context,
+    ) {
+        let order = album_order.map(|order| self.ordered_artist_albums(order));
         let list = self.listing(slot);
         let artists = slot == Slot::Artists;
         let filter = if artists {
@@ -1172,10 +1292,12 @@ impl Desktop {
             slot as usize,
             self.artist.as_ref().map(|item| &item.id),
             filter,
+            album_order,
         ));
-        let matched =
-            matching_names(&list.items, filter).map(|matches| matches.collect::<Vec<_>>());
-        let count = matched.as_ref().map_or(list.items.len(), Vec::len);
+        let matched = matching_names(&list.items, filter, order.as_deref())
+            .map(|matches| matches.collect::<Vec<_>>());
+        let indices = matched.as_deref().or(order.as_deref());
+        let count = indices.map_or(list.items.len(), <[usize]>::len);
         let mut picked = None;
         let mut clicked_image = None;
         let mut preview = None;
@@ -1211,7 +1333,7 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         for index in row * columns..((row + 1) * columns).min(count) {
-                            let index = matched.as_ref().map_or(index, |items| items[index]);
+                            let index = indices.map_or(index, |items| items[index]);
                             let item = &list.items[index];
                             let key = item.cover();
                             let cover = key
@@ -1997,7 +2119,7 @@ impl Desktop {
         let mut refresh = false;
         let mut open = None;
         ui.horizontal_wrapped(|ui| {
-            if !picker.path.is_empty() && ui.small_button("← Retour").clicked() {
+            if !picker.path.is_empty() && back_button(ui, "Retour", false).clicked() {
                 back = true;
             }
             if let Some(folder) = picker.path.last() {
@@ -2270,12 +2392,17 @@ enum Pick {
     More,
 }
 
-fn matching_names<'a>(items: &'a [Item], filter: &str) -> Option<impl Iterator<Item = usize> + 'a> {
+fn matching_names<'a>(
+    items: &'a [Item],
+    filter: &str,
+    order: Option<&'a [usize]>,
+) -> Option<impl Iterator<Item = usize> + 'a> {
     let filter = filter.trim().to_lowercase();
     (!filter.is_empty()).then(|| {
-        items.iter().enumerate().filter_map(move |(index, item)| {
-            item.name.to_lowercase().contains(&filter).then_some(index)
-        })
+        let count = order.map_or(items.len(), <[usize]>::len);
+        (0..count)
+            .map(move |index| order.map_or(index, |indices| indices[index]))
+            .filter(move |&index| items[index].name.to_lowercase().contains(&filter))
     })
 }
 
@@ -2292,7 +2419,8 @@ fn nav_list(
     if navigation_row(ui, all, selected.is_none(), true).clicked() {
         pick = Pick::All;
     }
-    let matched = matching_names(&list.items, filter).map(|matches| matches.collect::<Vec<_>>());
+    let matched =
+        matching_names(&list.items, filter, None).map(|matches| matches.collect::<Vec<_>>());
     let count = matched.as_ref().map_or(list.items.len(), Vec::len);
     let tail = list.more || list.loading || list.error.is_some();
     ScrollArea::vertical()
@@ -3254,6 +3382,140 @@ mod tests {
     }
 
     #[test]
+    fn library_header_keeps_navigation_and_view_controls_on_the_same_row() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let render = |width, page, events| {
+            let mut selected = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 140.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    selected = ui.horizontal(|ui| library_header(ui, page)).inner;
+                },
+            );
+            (output, selected)
+        };
+        let bounds = |output: &egui::FullOutput, label| {
+            output.shapes.iter().find_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+        };
+        let (output, _) = render(620.0, LibraryPage::ArtistAlbum, vec![]);
+        let positions =
+            [BACK_TO_LIBRARY, BACK_TO_ARTIST].map(|label| bounds(&output, label).unwrap());
+        assert!(positions[0].right() < positions[1].left());
+        assert!((positions[0].center().y - positions[1].center().y).abs() < 3.0);
+        let library_tabs = ["Titres", "Artistes", "Albums"];
+        assert!(
+            library_tabs
+                .iter()
+                .all(|label| bounds(&output, label).is_none())
+        );
+        for back in &positions {
+            assert!(output.shapes.iter().any(|entry| matches!(
+                &entry.shape,
+                egui::Shape::LineSegment { points, stroke }
+                if points[1].x < points[0].x && (back.left() - points[0].x).abs() < 12.0
+                    && (points[0].y - back.center().y).abs() < 3.0
+                    && stroke.color == appearance::Palette::RUMBY.on_accent
+            )));
+            assert!(output.shapes.iter().any(|entry| matches!(
+                &entry.shape,
+                egui::Shape::Rect(rect)
+                if rect.rect.contains(back.center()) && rect.fill == appearance::Palette::RUMBY.accent
+            )));
+        }
+
+        for (position, action) in [
+            (positions[0].center(), LibraryNavigation::Library),
+            (positions[1].center(), LibraryNavigation::Artist),
+        ] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(
+                620.0,
+                LibraryPage::ArtistAlbum,
+                vec![egui::Event::PointerMoved(position), button(true)],
+            );
+            assert_eq!(
+                render(620.0, LibraryPage::ArtistAlbum, vec![button(false)]).1,
+                Some(action)
+            );
+        }
+        let library = render(620.0, LibraryPage::Collection(LibraryView::Tracks), vec![]).0;
+        assert!(
+            library_tabs
+                .iter()
+                .all(|label| bounds(&library, label).is_some())
+        );
+        assert!(bounds(&library, BACK_TO_LIBRARY).is_none());
+        assert!(bounds(&library, BACK_TO_ARTIST).is_none());
+
+        let filtered = render(620.0, LibraryPage::Filtered, vec![]).0;
+        assert!(
+            library_tabs
+                .iter()
+                .all(|label| bounds(&filtered, label).is_none())
+        );
+        assert!(bounds(&filtered, BACK_TO_LIBRARY).is_some());
+
+        let artist_page = LibraryPage::Artist {
+            tracks: false,
+            order: ArtistAlbumOrder::Year,
+        };
+        let artist = render(620.0, artist_page, vec![]).0;
+        assert!(bounds(&artist, "Artistes").is_none());
+        let row = [BACK_TO_LIBRARY, "Albums", "Titres", "Tri", "Année"]
+            .map(|label| bounds(&artist, label).unwrap());
+        assert!(row.windows(2).all(|pair| pair[0].right() < pair[1].left()));
+        assert!(
+            row.iter()
+                .all(|item| (item.center().y - row[0].center().y).abs() < 3.0)
+        );
+        let narrow = render(260.0, artist_page, vec![]).0;
+        assert!(bounds(&narrow, "Année").unwrap().right() < 260.0);
+    }
+
+    #[test]
+    fn artist_album_order_keeps_name_filter_and_puts_undated_albums_last() {
+        let album = |name: &str, production_year, premiere_date: Option<&str>| Item {
+            name: name.into(),
+            production_year,
+            premiere_date: premiere_date.map(str::to_owned),
+            ..Default::default()
+        };
+        let items = [
+            album("alpha", None, None),
+            album("Live Zebra", Some(2001), None),
+            album("live atlas", Some(2001), None),
+            album("Live Moon", None, Some("1990-05-06")),
+        ];
+        assert_eq!(ArtistAlbumOrder::Name.items(&items), [0, 2, 3, 1]);
+        let order = ArtistAlbumOrder::Year.items(&items);
+        assert_eq!(order, [3, 2, 1, 0]);
+        assert_eq!(
+            matching_names(&items, " LIVE ", Some(&order))
+                .unwrap()
+                .collect::<Vec<_>>(),
+            [3, 2, 1],
+        );
+    }
+
+    #[test]
     fn filter_return_is_a_visible_reset_button() {
         let ctx = Context::default();
         theme(&ctx);
@@ -3269,7 +3531,7 @@ mod tests {
                         .horizontal_wrapped(|ui| {
                             filter_return(
                                 ui,
-                                "← Retour à la playlist",
+                                BACK_TO_PLAYLIST,
                                 [
                                     (Filter::Artist, Some("Les essais")),
                                     (Filter::Genre, Some("Jazz")),
@@ -3289,7 +3551,7 @@ mod tests {
                 let egui::Shape::Text(text) = &shape.shape else {
                     return None;
                 };
-                (text.galley.text() == "← Retour à la playlist")
+                (text.galley.text() == BACK_TO_PLAYLIST)
                     .then_some(text.pos + text.galley.rect.center().to_vec2())
             })
             .expect("bouton de retour affiché");

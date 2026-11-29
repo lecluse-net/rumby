@@ -39,7 +39,7 @@ use eframe::egui::{self, Context, TextureHandle, TextureOptions, Ui};
 use crate::Result;
 use appearance::{SystemPalettes, Theme};
 use catalog::{Cache, Catalog};
-use columns::{ColumnContext, TrackOrder};
+use columns::{ArtistAlbumOrder, ColumnContext, TrackOrder};
 use filters::{PlaylistFacets, PlaylistFilters};
 use library::{
     Artwork, CoverKey, Details, Folder, Item, Lyric, PAGE_SIZE, Page, Query, Server, Track,
@@ -111,7 +111,7 @@ enum Tab {
     Queue,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LibraryView {
     #[default]
@@ -138,6 +138,7 @@ struct Listing {
     version: u64,
     error: Option<String>,
     order: Option<(TrackOrder, Arc<[usize]>)>,
+    album_order: Option<(ArtistAlbumOrder, Arc<[usize]>)>,
     active: Option<(u64, Option<usize>)>,
     facets: PlaylistFacets,
 }
@@ -494,6 +495,7 @@ impl Desktop {
                 self.forward.clear();
             }
             listing.items.clear();
+            listing.album_order = None;
             listing.total = None;
             listing.more = false;
             listing.order = None;
@@ -530,10 +532,11 @@ impl Desktop {
                 })
             } else {
                 let server = server.unwrap();
-                if matches!(query, Query::Playlists | Query::Playlist(_)) {
+                let playlists = matches!(query, Query::Playlists | Query::Playlist(_));
+                if playlists || matches!(query, Query::Albums(Some(_))) {
                     catalog::all(&server, query, &AtomicBool::new(false), |_, _| {}).map(
                         |mut items| {
-                            if let Some(catalog) = &catalog {
+                            if playlists && let Some(catalog) = &catalog {
                                 catalog.enrich_playlist(&mut items);
                             }
                             Page {
@@ -629,6 +632,18 @@ impl Desktop {
             .into();
         listing.order = Some((order, indices.clone()));
         Some(indices)
+    }
+
+    fn ordered_artist_albums(&mut self, order: ArtistAlbumOrder) -> Arc<[usize]> {
+        let listing = &mut self.listings[Slot::Albums as usize];
+        if let Some((cached, indices)) = &listing.album_order
+            && *cached == order
+        {
+            return indices.clone();
+        }
+        let indices: Arc<[usize]> = order.items(&listing.items).into();
+        listing.album_order = Some((order, indices.clone()));
+        indices
     }
 
     fn active_item(&mut self, slot: Slot) -> Option<usize> {
@@ -1772,6 +1787,7 @@ impl eframe::App for Desktop {
                         Ok(page) => {
                             let count = page.items.len();
                             listing.items.extend(page.items);
+                            listing.album_order = None;
                             if slot == Slot::Playlists
                                 && let Some(active) = &mut self.playlist
                                 && let Some(updated) = listing

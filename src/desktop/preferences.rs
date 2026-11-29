@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::RepeatMode;
 use super::appearance::Theme;
-use super::columns::TableLayouts;
+use super::columns::{ArtistAlbumOrder, TableLayouts};
 use super::playback::Settings;
 use crate::Result;
 
@@ -45,6 +45,7 @@ pub(super) struct InterfacePreferences {
     pub details_width: f32,
     pub playing_split: Option<f32>,
     pub tables: TableLayouts,
+    pub artist_album_order: ArtistAlbumOrder,
     pub theme: Theme,
 }
 
@@ -57,6 +58,7 @@ impl Default for InterfacePreferences {
             details_width: 240.0,
             playing_split: None,
             tables: TableLayouts::default(),
+            artist_album_order: ArtistAlbumOrder::default(),
             theme: Theme::default(),
         }
     }
@@ -215,6 +217,10 @@ mod tests {
         assert!(preferences.emby_folders.is_empty());
         assert_eq!(preferences.interface.theme, Theme::Rumby);
         assert_eq!(preferences.interface.playing_split, None);
+        assert_eq!(
+            preferences.interface.artist_album_order,
+            ArtistAlbumOrder::Year
+        );
     }
 
     #[test]
@@ -260,6 +266,7 @@ mod tests {
             preferences.interface.maximized = true;
             preferences.interface.theme = Theme::Nord;
             preferences.interface.playing_split = Some(0.6);
+            preferences.interface.artist_album_order = ArtistAlbumOrder::Name;
             let album = preferences.interface.tables.get_mut(ColumnContext::Album);
             album.toggle(Column::Genre);
             album.resize([(Column::Title, 0.5), (Column::Genre, 0.2)]);
@@ -282,6 +289,7 @@ mod tests {
         assert!(loaded.interface.maximized);
         assert_eq!(loaded.interface.theme, Theme::Nord);
         assert_eq!(loaded.interface.playing_split, Some(0.6));
+        assert_eq!(loaded.interface.artist_album_order, ArtistAlbumOrder::Name);
         let album = loaded.interface.tables.get(ColumnContext::Album);
         assert!(album.visible(Column::TrackNumber) && !album.visible(Column::Album));
         assert_eq!(

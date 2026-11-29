@@ -58,6 +58,35 @@ impl Column {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ArtistAlbumOrder {
+    Name,
+    #[default]
+    Year,
+}
+
+impl ArtistAlbumOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Nom",
+            Self::Year => "Année",
+        }
+    }
+
+    pub fn items(self, albums: &[Item]) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..albums.len()).collect();
+        match self {
+            Self::Name => indices.sort_by_cached_key(|&i| albums[i].name.to_lowercase()),
+            Self::Year => indices.sort_by_cached_key(|&i| {
+                let year = albums[i].year();
+                (year.is_none(), year, albums[i].name.to_lowercase())
+            }),
+        }
+        indices
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct TrackOrder {
