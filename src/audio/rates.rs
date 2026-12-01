@@ -7,6 +7,12 @@ pub(super) fn highest_supported_rate(
     extra: impl IntoIterator<Item = u32>,
     mut supports: impl FnMut(u32) -> bool,
 ) -> Option<u32> {
+    candidate_rates(extra)
+        .into_iter()
+        .find(|&rate| supports(rate))
+}
+
+pub(super) fn candidate_rates(extra: impl IntoIterator<Item = u32>) -> Vec<u32> {
     let mut rates = Vec::from(STANDARD_RATES);
     rates.extend(
         extra
@@ -15,7 +21,7 @@ pub(super) fn highest_supported_rate(
     );
     rates.sort_unstable_by(|a, b| b.cmp(a));
     rates.dedup();
-    rates.into_iter().find(|&rate| supports(rate))
+    rates
 }
 
 #[cfg(test)]

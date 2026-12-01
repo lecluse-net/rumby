@@ -5,12 +5,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wasapi::{
-    AudioClient, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
+    AudioClient, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError,
+    WaveFormat,
+};
+use windows_sys::Win32::Foundation::E_INVALIDARG;
+use windows_sys::Win32::Media::Audio::{
+    AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_E_UNSUPPORTED_FORMAT,
 };
 
 use super::{
     AudioFormat, Options, OutputFormat, check_decoded_duration, decoder, meter,
-    quantize::Quantizer, rates::highest_supported_rate,
+    quantize::Quantizer, rates::candidate_rates,
 };
 use crate::{Process, Result, media::MediaInput};
 
@@ -85,66 +90,144 @@ pub(crate) struct PlaybackDevice {
 }
 
 enum DeviceOutput {
-    Wasapi { device: Device, client: AudioClient },
+    Wasapi {
+        client: AudioClient,
+        wave: WaveFormat,
+    },
     Asio(asio::Driver),
 }
 
 impl PlaybackDevice {
-    pub fn open(options: &Options) -> Result<Self> {
-        let com = Com::new(options.backend == Backend::Asio)?;
+    pub fn open(options: &mut Options, source: &AudioFormat) -> Result<Self> {
+        let com = Com::new(options.backend != Backend::Wasapi)?;
         let output = if options.backend == Backend::Asio {
-            DeviceOutput::Asio(asio::Driver::open_selected(options.target.as_deref())?)
+            let driver = asio::Driver::open_selected(options.target.as_deref())?;
+            if options.device_max {
+                options.rate = Some(driver.maximum_rate(source.rate)?);
+            }
+            DeviceOutput::Asio(driver)
         } else {
             let enumerator = DeviceEnumerator::new()?;
             let device = match options.target.as_deref() {
                 Some(id) => enumerator.get_device(id)?,
                 None => enumerator.get_default_device(Direction::Render)?,
             };
-            let client = device.get_iaudioclient()?;
-            DeviceOutput::Wasapi { device, client }
+            let mut client = device.get_iaudioclient()?;
+            let (client, wave) = if options.backend == Backend::WasapiExclusive {
+                open_exclusive(&device, client, options, source)?
+            } else {
+                if options.device_max {
+                    options.rate = Some(client.get_mixformat()?.get_samplespersec());
+                }
+                let wave = WaveFormat::new(
+                    32,
+                    32,
+                    SampleType::Int,
+                    options.rate.unwrap_or(source.rate) as usize,
+                    source.channels.into(),
+                    None,
+                );
+                if !options.inspect {
+                    client
+                        .initialize_client(
+                            &wave,
+                            Direction::Render,
+                            StreamMode::PollingShared {
+                                autoconvert: true,
+                                buffer_duration_hns: 1_000_000,
+                            },
+                            None,
+                        )
+                        .map_err(|error| wasapi_open_error(options.backend, &wave, error))?;
+                }
+                (client, wave)
+            };
+            DeviceOutput::Wasapi { client, wave }
         };
         Ok(Self { output, _com: com })
     }
-
-    pub fn maximum_rate(&self, source: &AudioFormat, backend: Backend) -> Result<u32> {
-        match &self.output {
-            DeviceOutput::Asio(driver) => driver.maximum_rate(source.rate),
-            DeviceOutput::Wasapi { client, .. } if backend == Backend::Wasapi => {
-                Ok(client.get_mixformat()?.get_samplespersec())
-            }
-            DeviceOutput::Wasapi { device, client } => {
-                let ranges = device.get_data_ranges().unwrap_or_default();
-                let extra = ranges
-                    .into_iter()
-                    .map(|range| range.max_samplerate)
-                    .chain(
-                        client
-                            .get_mixformat()
-                            .ok()
-                            .map(|mix| mix.get_samplespersec()),
-                    )
-                    .chain([source.rate]);
-                highest_supported_rate(extra, |rate| {
-                    exclusive_format(client, rate, source.channels, 16).is_some()
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "WASAPI exclusif : aucun format PCM accepté pour {} canal(aux).",
-                        source.channels
-                    )
-                    .into()
-                })
-            }
-        }
-    }
 }
 
-fn exclusive_format(
-    client: &AudioClient,
-    rate: u32,
-    channels: u8,
-    min_bits: usize,
-) -> Option<WaveFormat> {
+fn open_exclusive(
+    device: &Device,
+    mut client: AudioClient,
+    options: &mut Options,
+    source: &AudioFormat,
+) -> Result<(AudioClient, WaveFormat)> {
+    let rates = if options.device_max {
+        let ranges = device.get_data_ranges().unwrap_or_default();
+        let mix_rate = client
+            .get_mixformat()
+            .ok()
+            .map(|mix| mix.get_samplespersec());
+        candidate_rates(
+            ranges
+                .into_iter()
+                .map(|range| range.max_samplerate)
+                .chain(mix_rate)
+                .chain([source.rate]),
+        )
+    } else {
+        vec![options.rate.unwrap_or(source.rate)]
+    };
+    let min_bits = if options.device_max || options.rate.is_some() {
+        16
+    } else if source.bits == 0 {
+        24
+    } else {
+        usize::from(source.bits.min(32))
+    };
+    let mut first_refusal = None;
+    for rate in rates {
+        for candidate in exclusive_formats(rate, source.channels, min_bits) {
+            let Ok(wave) = client.is_supported_exclusive_with_quirks(&candidate) else {
+                continue;
+            };
+            if !options.inspect {
+                let timing = StreamMode::PollingExclusive {
+                    buffer_duration_hns: 1_000_000,
+                    period_hns: 0, // Use the driver's default device period.
+                };
+                if let Err(error) = client.initialize_client(&wave, Direction::Render, timing, None)
+                {
+                    let format_refused = matches!(
+                        &error,
+                        WasapiError::Windows(error)
+                            if matches!(error.code().0, AUDCLNT_E_UNSUPPORTED_FORMAT | E_INVALIDARG)
+                    );
+                    let message = wasapi_open_error(options.backend, &wave, error);
+                    if !format_refused {
+                        return Err(message.into());
+                    }
+                    first_refusal.get_or_insert(message);
+                    // A client whose initialization failed may no longer be reusable.
+                    drop(client);
+                    client = device.get_iaudioclient()?;
+                    continue;
+                }
+            }
+            if options.device_max {
+                options.rate = Some(rate);
+            }
+            return Ok((client, wave));
+        }
+    }
+    Err(first_refusal
+        .unwrap_or_else(|| {
+            let frequency = if options.device_max {
+                String::new()
+            } else {
+                format!(" à {} Hz", options.rate.unwrap_or(source.rate))
+            };
+            format!(
+                "WASAPI exclusif · aucun format PCM d’au moins {min_bits} bits{frequency} accepté pour {} canal(aux).",
+                source.channels,
+            )
+        })
+        .into())
+}
+
+fn exclusive_formats(rate: u32, channels: u8, min_bits: usize) -> impl Iterator<Item = WaveFormat> {
     let channel_counts = [Some(channels), (channels == 1).then_some(2)];
     [
         (32, 32, SampleType::Int),
@@ -154,27 +237,45 @@ fn exclusive_format(
         (16, 16, SampleType::Int),
     ]
     .into_iter()
-    .find_map(|(container, valid, sample_type)| {
+    .filter(move |&(_, valid, sample_type)| {
         let precision = if sample_type == SampleType::Float {
             24
         } else {
             valid
         };
-        if precision < min_bits {
-            return None;
-        }
-        channel_counts.into_iter().flatten().find_map(|channels| {
-            let wave = WaveFormat::new(
+        precision >= min_bits
+    })
+    .flat_map(move |(container, valid, sample_type)| {
+        channel_counts.into_iter().flatten().map(move |channels| {
+            WaveFormat::new(
                 container,
                 valid,
                 sample_type,
                 rate as usize,
                 channels.into(),
                 None,
-            );
-            client.is_supported_exclusive_with_quirks(&wave).ok()
+            )
         })
     })
+}
+
+fn wasapi_open_error(backend: Backend, wave: &WaveFormat, error: WasapiError) -> String {
+    let detail = match &error {
+        WasapiError::Windows(error) if error.code().0 == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => {
+            " · Le mode exclusif est désactivé pour ce périphérique dans les paramètres de son Windows."
+        }
+        WasapiError::Windows(error) if error.code().0 == AUDCLNT_E_DEVICE_IN_USE => {
+            " · Le périphérique est déjà utilisé par une autre application."
+        }
+        _ => "",
+    };
+    format!(
+        "{} · ouverture impossible à {} Hz, {} canal(aux), PCM {} bits · {error}{detail}",
+        backend.label(),
+        wave.get_samplespersec(),
+        wave.get_nchannels(),
+        wave.get_validbitspersample(),
+    )
 }
 
 #[cfg(feature = "desktop")]
@@ -252,15 +353,12 @@ pub fn play(
     source: &AudioFormat,
     output: OutputFormat,
     options: &Options,
-    device: Option<PlaybackDevice>,
+    device: PlaybackDevice,
 ) -> Result<()> {
     let PlaybackDevice {
         output: device,
         _com,
-    } = match device {
-        Some(device) => device,
-        None => PlaybackDevice::open(options)?,
-    };
+    } = device;
     if options.backend == Backend::Asio
         && options.rate.is_none()
         && (source.bits > 32 || source.codec.starts_with("PCM_F"))
@@ -288,7 +386,9 @@ pub fn play(
     };
     let frames = match device {
         DeviceOutput::Asio(driver) => asio::play(pcm, source, &output, options, driver)?,
-        DeviceOutput::Wasapi { client, .. } => play_wasapi(pcm, source, &output, options, client)?,
+        DeviceOutput::Wasapi { client, wave } => {
+            play_wasapi(pcm, source, &output, options, client, wave)?
+        }
     };
     process.wait("du décodage audio")?;
     check_decoded_duration(
@@ -302,49 +402,9 @@ fn play_wasapi(
     source: &AudioFormat,
     output: &OutputFormat,
     options: &Options,
-    mut client: AudioClient,
+    client: AudioClient,
+    wave: WaveFormat,
 ) -> Result<u64> {
-    let exclusive = options.backend == Backend::WasapiExclusive;
-    let (period, minimum) = client.get_device_period()?;
-    let (wave, timing) = if exclusive {
-        let bits = match (options.rate, source.bits) {
-            (Some(_), _) => 16,
-            (None, 0) => 24,
-            (None, bits) => usize::from(bits.min(32)),
-        };
-        let wave = exclusive_format(&client, output.rate, source.channels, bits)
-            .ok_or_else(|| format!("WASAPI exclusif : la sortie refuse {} Hz, {} canal(aux), PCM {} bits. Choisis une fréquence prise en charge ou le mode partagé.", output.rate, source.channels, bits))?;
-        (
-            wave,
-            StreamMode::PollingExclusive {
-                buffer_duration_hns: 1_000_000.max(period * 2),
-                period_hns: period.max(minimum),
-            },
-        )
-    } else {
-        (
-            WaveFormat::new(
-                32,
-                32,
-                SampleType::Int,
-                output.rate as usize,
-                source.channels.into(),
-                None,
-            ),
-            StreamMode::PollingShared {
-                autoconvert: true,
-                buffer_duration_hns: 1_000_000,
-            },
-        )
-    };
-    client
-        .initialize_client(&wave, Direction::Render, timing, None)
-        .map_err(|error| {
-            format!(
-                "{} · ouverture de la sortie impossible · {error}",
-                options.backend.label()
-            )
-        })?;
     let render = client.get_audiorenderclient()?;
     let capacity = client.get_buffer_size()?;
     let width = usize::from(wave.get_bitspersample() / 8);

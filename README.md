@@ -4,11 +4,11 @@ Rumby lit les flux audio originaux d’Emby et les fichiers locaux dans les form
 
 ## Installer Rumby
 
-- **Windows 10 ou 11 x64** — ouvre `Rumby-0.1.2-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
-- **Debian 13 amd64** — installe le paquet `rumby_0.1.2-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
+- **Windows 10 ou 11 x64** — ouvre `Rumby-0.1.3-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
+- **Debian 13 amd64** — installe le paquet `rumby_0.1.3-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
 
 ```bash
-sudo apt install ./dist/rumby_0.1.2-1_amd64.deb
+sudo apt install ./dist/rumby_0.1.3-1_amd64.deb
 ```
 
 ### Sortie audio sous Windows

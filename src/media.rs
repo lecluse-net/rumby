@@ -132,6 +132,8 @@ impl Drop for Relay {
 }
 
 fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Result<()> {
+    // On Windows, accept inherits nonblocking mode from the listener.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut headers = BufReader::new(&stream).take(8192);
     let mut request = String::new();
@@ -244,6 +246,28 @@ fn read_response_line(headers: &mut impl BufRead, line: &mut Vec<u8>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_relay_waits_for_request_data_on_a_nonblocking_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let emby = Emby::new("http://127.0.0.1:1".into(), "fixture".into()).unwrap();
+
+        thread::scope(|scope| {
+            let relay = scope.spawn(|| forward(stream, "/audio", &emby, "/unused"));
+            thread::sleep(Duration::from_millis(50));
+            client.write_all(b"GET /other HTTP/1.1\r\n\r\n").unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).unwrap();
+            relay.join().unwrap().unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+        });
+    }
 
     #[test]
     fn audio_relay_announces_connection_close_and_preserves_the_range() {

@@ -211,16 +211,15 @@ fn run() -> Result<()> {
     }
     let input = MediaInput::open(&options.source)?;
     let source = AudioFormat::probe(&input)?;
+    if options.start > 0.0 && source.duration > 0.0 && options.start >= source.duration {
+        return Err("La position demandée est après la fin de la piste.".into());
+    }
     #[cfg(windows)]
     let (options, device) = {
         let mut options = options;
-        let device = options
-            .device_max
-            .then(|| audio::windows::PlaybackDevice::open(&options))
+        let device = (options.device_max || !options.inspect)
+            .then(|| audio::windows::PlaybackDevice::open(&mut options, &source))
             .transpose()?;
-        if let Some(device) = &device {
-            options.rate = Some(device.maximum_rate(&source, options.backend)?);
-        }
         (options, device)
     };
     let output = OutputFormat::new(&source, options.rate);
@@ -249,9 +248,6 @@ fn run() -> Result<()> {
                 &source.container
             }
         );
-    }
-    if options.start > 0.0 && source.duration > 0.0 && options.start >= source.duration {
-        return Err("La position demandée est après la fin de la piste.".into());
     }
     let bits = if source.bits == 0 {
         String::new()
@@ -285,7 +281,9 @@ fn run() -> Result<()> {
     #[cfg(not(windows))]
     audio::play(&input, &source, output, &options)?;
     #[cfg(windows)]
-    audio::windows::play(&input, &source, output, &options, device)?;
+    if let Some(device) = device {
+        audio::windows::play(&input, &source, output, &options, device)?;
+    }
     println!("Lecture terminée · format matériel non confirmé");
     Ok(())
 }
