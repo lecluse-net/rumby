@@ -16,7 +16,7 @@ impl<W, F: FnMut([f64; 2])> MeteredSink<W, F> {
                 used: 0,
                 stereo: channels > 1,
                 sample_bytes: usize::from(sample_bytes),
-                window: (rate / 50).max(1), // 20 ms of audio per RMS reading.
+                window: (rate / 100).max(1), // 10 ms of audio per RMS reading.
                 frames: 0,
                 squares: [0.0; 2],
             },
@@ -114,7 +114,7 @@ mod tests {
             .collect();
         let mut output = Vec::new();
         let mut levels = Vec::new();
-        let mut sink = MeteredSink::new(&mut output, 100, 2, 2, |pair| levels.push(pair));
+        let mut sink = MeteredSink::new(&mut output, 200, 2, 2, |pair| levels.push(pair));
         for chunk in pcm.chunks(3) {
             sink.write_all(chunk).unwrap();
         }
@@ -127,9 +127,19 @@ mod tests {
     #[test]
     fn thirty_two_bit_mono_uses_the_same_level_on_both_meters() {
         let mut levels = Vec::new();
-        let mut sink = MeteredSink::new(io::sink(), 50, 1, 4, |pair| levels.push(pair));
+        let mut sink = MeteredSink::new(io::sink(), 100, 1, 4, |pair| levels.push(pair));
         sink.write_all(&i32::MIN.to_ne_bytes()).unwrap();
         sink.write_all(&0i32.to_ne_bytes()).unwrap();
+        assert_eq!(levels, [[0.0, 0.0], [-90.0, -90.0]]);
+    }
+
+    #[test]
+    fn reports_a_ten_millisecond_attack_without_averaging_it_with_later_silence() {
+        let mut levels = Vec::new();
+        let mut sink = MeteredSink::new(io::sink(), 48_000, 1, 2, |pair| levels.push(pair));
+        let attack = i16::MIN.to_ne_bytes().repeat(480);
+        sink.write_all(&attack).unwrap();
+        sink.write_all(&[0; 960]).unwrap();
         assert_eq!(levels, [[0.0, 0.0], [-90.0, -90.0]]);
     }
 }

@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -9,17 +10,61 @@ use super::appearance::{Palette, palette};
 use super::view::PLAYBACK_PADDING;
 
 const MIN_DB: f32 = -40.0;
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const STALE_AFTER: Duration = Duration::from_millis(120);
+const PEAK_MAX_AGE: Duration = Duration::from_millis(64);
+const RELEASE_SECONDS: f32 = 0.06;
+
+type Reading = ([f32; 2], Instant);
+
+struct PendingLevels {
+    latest: Reading,
+    peaks: [(f32, Instant); 2],
+}
+
+#[derive(Clone, Default)]
+pub(super) struct MeterFeed(Arc<Mutex<Option<PendingLevels>>>);
+
+impl MeterFeed {
+    pub fn report(&self, db: [f32; 2], now: Instant) -> bool {
+        let levels = db.map(scale);
+        let mut pending = self.0.lock().unwrap();
+        // Request just one repaint until the UI takes this batch.
+        let needs_repaint = pending.is_none();
+        let batch = pending.get_or_insert_with(|| PendingLevels {
+            latest: (levels, now),
+            peaks: levels.map(|level| (level, now)),
+        });
+        batch.latest = (levels, now);
+        // Keep short hits even when several readings arrive before the next paint.
+        for ((peak, time), level) in batch.peaks.iter_mut().zip(levels) {
+            if level >= *peak || now.saturating_duration_since(*time) >= PEAK_MAX_AGE {
+                *peak = level;
+                *time = now;
+            }
+        }
+        needs_repaint
+    }
+
+    fn take(&self) -> Option<PendingLevels> {
+        self.0.lock().unwrap().take()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct VuMeters {
-    target: Option<([f32; 2], Instant)>,
+    feed: Option<MeterFeed>,
+    target: Option<Reading>,
     needles: [f32; 2],
     last_frame: Option<Instant>,
 }
 
 impl VuMeters {
-    pub fn report(&mut self, levels: [f32; 2]) {
-        self.target = Some((levels.map(scale), Instant::now()));
+    pub fn start(&mut self) -> MeterFeed {
+        self.target = None;
+        let feed = MeterFeed::default();
+        self.feed = Some(feed.clone());
+        feed
     }
 
     pub fn levels(&self) -> [f32; 2] {
@@ -27,36 +72,56 @@ impl VuMeters {
     }
 
     pub fn stop(&mut self) {
+        self.feed = None;
         self.target = None;
     }
 
-    fn animate(&mut self, now: Instant) -> bool {
-        let targets = self
+    fn animate(&mut self, now: Instant) -> Option<Duration> {
+        let peaks = if let Some(batch) = self.feed.as_ref().and_then(MeterFeed::take) {
+            self.target = Some(batch.latest);
+            batch.peaks.map(|(peak, time)| {
+                if now.saturating_duration_since(time) < PEAK_MAX_AGE {
+                    peak
+                } else {
+                    0.0
+                }
+            })
+        } else {
+            [0.0; 2]
+        };
+        self.target = self
             .target
-            .filter(|(_, time)| now.duration_since(*time) < Duration::from_millis(350))
-            .map_or([0.0; 2], |(levels, _)| levels);
+            .filter(|(_, time)| now.saturating_duration_since(*time) < STALE_AFTER);
+        let targets = self.target.map_or([0.0; 2], |(levels, _)| levels);
         let elapsed = self
             .last_frame
             .replace(now)
-            .map_or(0.016, |time| now.duration_since(time).as_secs_f32())
-            .min(0.1);
+            .map_or(FRAME_INTERVAL, |time| now.saturating_duration_since(time));
+        let release = (-elapsed.as_secs_f32() / RELEASE_SECONDS).exp();
         let mut moving = false;
-        for (needle, target) in self.needles.iter_mut().zip(targets) {
-            let delta = target - *needle;
-            if delta.abs() < 0.002 {
-                *needle = target;
+        for ((needle, target), peak) in self.needles.iter_mut().zip(targets).zip(peaks) {
+            let delta = *needle - target;
+            let level = if delta < 0.002 {
+                target
             } else {
-                let damping = if delta > 0.0 { 0.085 } else { 0.23 };
-                *needle += delta * (1.0 - (-elapsed / damping).exp());
-                moving = true;
-            }
+                target + delta * release
+            };
+            *needle = level.max(peak);
+            moving |= *needle > target;
         }
-        moving
+        if moving {
+            Some(FRAME_INTERVAL)
+        } else {
+            // Even a steady last reading must fall back to zero if the stream goes quiet.
+            self.target
+                .filter(|(levels, _)| levels.iter().any(|&level| level > 0.0))
+                .map(|(_, time)| STALE_AFTER.saturating_sub(now.saturating_duration_since(time)))
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        if self.animate(Instant::now()) {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        if let Some(delay) = self.animate(Instant::now()) {
+            ui.ctx().request_repaint_after(delay);
         }
         for ((label, tooltip), level) in [
             ("VU G", "Canal gauche · niveau RMS en dBFS"),
@@ -231,19 +296,61 @@ mod tests {
     }
 
     #[test]
-    fn needles_follow_independent_levels_and_settle_after_stop() {
+    fn needles_reach_independent_levels_on_the_first_frame_and_settle_after_stop() {
         let mut meters = VuMeters::default();
-        meters.report([-8.0, -24.0]);
-        let start = meters.target.unwrap().1;
-        assert!(meters.animate(start));
-        assert!(meters.needles[0] > meters.needles[1] && meters.needles[1] > 0.0);
-        let left = meters.needles[0];
+        let feed = meters.start();
+        let start = Instant::now();
+        assert_eq!(meters.animate(start), None);
+        feed.report([-8.0, -24.0], start);
+        assert_eq!(meters.animate(start), Some(STALE_AFTER));
+        assert_eq!(meters.levels(), [0.8, 0.4]);
         meters.stop();
-        assert!(meters.animate(start + Duration::from_millis(80)));
-        assert!(meters.needles[0] < left);
-        for elapsed in (100..1500).step_by(20) {
-            meters.animate(start + Duration::from_millis(elapsed));
-        }
-        assert_eq!(meters.needles, [0.0; 2]);
+        assert_eq!(
+            meters.animate(start + Duration::from_millis(150)),
+            Some(FRAME_INTERVAL)
+        );
+        assert!(meters.levels()[0] < 0.08 && meters.levels()[1] < 0.04);
+        meters.animate(start + Duration::from_millis(500));
+        assert_eq!(meters.animate(start + Duration::from_millis(516)), None);
+        assert_eq!(meters.levels(), [0.0; 2]);
+    }
+
+    #[test]
+    fn peaks_on_either_channel_survive_newer_silence_between_frames() {
+        let mut meters = VuMeters::default();
+        let feed = meters.start();
+        let start = Instant::now();
+        assert!(feed.report([-4.0, -90.0], start));
+        assert!(!feed.report([-90.0, -12.0], start + Duration::from_millis(10)));
+        assert!(!feed.report([-90.0; 2], start + Duration::from_millis(20)));
+        assert_eq!(
+            meters.animate(start + Duration::from_millis(21)),
+            Some(FRAME_INTERVAL)
+        );
+        assert_eq!(meters.levels(), [0.9, 0.7]);
+        assert!(feed.report([-90.0; 2], start + Duration::from_millis(30)));
+        meters.animate(start + Duration::from_millis(37));
+        assert!(meters.levels()[0] < 0.9 && meters.levels()[1] < 0.7);
+    }
+
+    #[test]
+    fn stale_peaks_and_reports_from_a_previous_track_are_ignored() {
+        let mut meters = VuMeters::default();
+        let old_track = meters.start();
+        let current = meters.start();
+        let start = Instant::now();
+        old_track.report([0.0; 2], start + PEAK_MAX_AGE);
+        current.report([0.0; 2], start);
+        current.report([-90.0; 2], start + PEAK_MAX_AGE);
+        assert_eq!(meters.animate(start + PEAK_MAX_AGE), None);
+        assert_eq!(meters.levels(), [0.0; 2]);
+
+        current.report([-4.0; 2], start + PEAK_MAX_AGE);
+        assert_eq!(meters.animate(start + PEAK_MAX_AGE), Some(STALE_AFTER));
+        assert_eq!(
+            meters.animate(start + PEAK_MAX_AGE + STALE_AFTER),
+            Some(FRAME_INTERVAL)
+        );
+        assert!(meters.levels()[0] < 0.2);
     }
 }

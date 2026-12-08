@@ -3,8 +3,9 @@ use eframe::egui::{
 };
 
 use super::library::Artwork;
-use super::{Desktop, Message, appearance::palette};
+use super::{Desktop, DesktopApp, Message, appearance::palette};
 
+#[derive(Clone)]
 pub(super) struct ArtworkWindow {
     title: String,
     image: TextureHandle,
@@ -87,9 +88,12 @@ impl Desktop {
             });
         }
     }
+}
 
-    pub(super) fn show_artwork_window(&mut self, ctx: &Context) {
-        let Some(window) = &self.artwork_window else {
+impl DesktopApp {
+    pub(super) fn show_artwork_window(&self, ctx: &Context) {
+        let window = self.state.lock().unwrap().artwork_window.clone();
+        let Some(window) = window else {
             return;
         };
         let available = ctx
@@ -119,7 +123,7 @@ impl Desktop {
             },
         );
         if close {
-            self.artwork_window = None;
+            self.state.lock().unwrap().artwork_window = None;
         }
     }
 }

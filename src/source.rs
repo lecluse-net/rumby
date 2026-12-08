@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 
 use crate::{Process, Result};
 
-const CONNECT_TIMEOUT: &str = "5";
 #[cfg(feature = "desktop")]
+const CONNECT_TIMEOUT: &str = "5";
 const READ_CONNECT_TIMEOUT: &str = "15";
 #[cfg(feature = "desktop")]
 const API_READ_TIMEOUT: &str = "90";
@@ -233,9 +233,17 @@ impl Emby {
         command
     }
 
-    pub fn command(&self, uri: &str) -> Command {
+    #[cfg(feature = "desktop")]
+    fn command(&self, uri: &str) -> Command {
         let mut curl = self.curl(uri, CONNECT_TIMEOUT);
         curl.args(["--speed-limit", "1", "--speed-time", "15", "--header", "@-"]);
+        curl
+    }
+
+    pub fn stream_command(&self, uri: &str) -> Command {
+        let mut curl = self.curl(uri, READ_CONNECT_TIMEOUT);
+        // A slow transfer is fine as long as it keeps making progress.
+        curl.args(["--speed-limit", "1", "--speed-time", "45", "--header", "@-"]);
         curl
     }
 

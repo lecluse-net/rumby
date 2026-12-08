@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -36,12 +36,23 @@ pub struct PlaybackModes {
 
 pub(super) const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NavigationSection {
+    Artists,
+    Albums,
+    Genres,
+    Years,
+    Quality,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct InterfacePreferences {
     pub window_size: [f32; 2],
     pub maximized: bool,
     pub navigation_width: f32,
+    pub navigation_sections: BTreeSet<NavigationSection>,
     pub details_width: f32,
     pub playing_split: Option<f32>,
     pub tables: TableLayouts,
@@ -55,6 +66,10 @@ impl Default for InterfacePreferences {
             window_size: [1280.0, 800.0],
             maximized: false,
             navigation_width: 200.0,
+            navigation_sections: BTreeSet::from([
+                NavigationSection::Artists,
+                NavigationSection::Albums,
+            ]),
             details_width: 240.0,
             playing_split: None,
             tables: TableLayouts::default(),
@@ -224,6 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn navigation_sections_default_and_round_trip() {
+        let mut preferences: Preferences = serde_json::from_str(r#"{"interface":{}}"#).unwrap();
+        assert!(
+            preferences.interface.navigation_sections
+                == BTreeSet::from([NavigationSection::Artists, NavigationSection::Albums])
+        );
+        for sections in [
+            BTreeSet::from([NavigationSection::Quality]),
+            BTreeSet::new(),
+        ] {
+            preferences.interface.navigation_sections = sections.clone();
+            let loaded: Preferences =
+                serde_json::from_value(serde_json::to_value(&preferences).unwrap()).unwrap();
+            assert!(loaded.interface.navigation_sections == sections);
+        }
+    }
+
+    #[test]
     #[ignore = "set RUMBY_TEST_SCRATCH to an explicit scratch directory"]
     fn settings_survive_restart_and_keep_the_token_private() {
         let scratch = PathBuf::from(env::var_os("RUMBY_TEST_SCRATCH").unwrap());
@@ -267,6 +300,8 @@ mod tests {
             preferences.interface.theme = Theme::Nord;
             preferences.interface.playing_split = Some(0.6);
             preferences.interface.artist_album_order = ArtistAlbumOrder::Name;
+            preferences.interface.navigation_sections =
+                BTreeSet::from([NavigationSection::Albums, NavigationSection::Quality]);
             let album = preferences.interface.tables.get_mut(ColumnContext::Album);
             album.toggle(Column::Genre);
             album.resize([(Column::Title, 0.5), (Column::Genre, 0.2)]);
@@ -290,6 +325,10 @@ mod tests {
         assert_eq!(loaded.interface.theme, Theme::Nord);
         assert_eq!(loaded.interface.playing_split, Some(0.6));
         assert_eq!(loaded.interface.artist_album_order, ArtistAlbumOrder::Name);
+        assert!(
+            loaded.interface.navigation_sections
+                == BTreeSet::from([NavigationSection::Albums, NavigationSection::Quality])
+        );
         let album = loaded.interface.tables.get(ColumnContext::Album);
         assert!(album.visible(Column::TrackNumber) && !album.visible(Column::Album));
         assert_eq!(

@@ -45,8 +45,14 @@ impl MediaInput {
         })
     }
 
+    pub fn is_remote(&self) -> bool {
+        self.relay.is_some()
+    }
+
     pub fn add_input(&self, command: &mut Command) {
-        if self.relay.is_some() {
+        if self.is_remote() {
+            // Let curl time out first so FFmpeg can see a retryable HTTP error or a
+            // truncated response and resume at the next byte. Do not retry normal EOF.
             command
                 .env_remove("http_proxy")
                 .env_remove("HTTP_PROXY")
@@ -56,7 +62,13 @@ impl MediaInput {
                     "-max_redirects",
                     "0",
                     "-rw_timeout",
-                    "18000000",
+                    "75000000",
+                    "-reconnect",
+                    "1",
+                    "-reconnect_on_http_error",
+                    "408,429,500,502,503,504",
+                    "-reconnect_delay_max",
+                    "8",
                 ]);
         } else {
             command.args(["-protocol_whitelist", "file"]);
@@ -169,7 +181,7 @@ fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Res
             }
         }
     }
-    let mut curl = emby.command(uri);
+    let mut curl = emby.stream_command(uri);
     curl.args([
         "--no-fail",
         "--no-location",
@@ -188,7 +200,24 @@ fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Res
     }
     let mut download = emby.request(curl)?;
     let mut upstream = BufReader::new(download.0.stdout.take().unwrap());
-    forward_response(&mut upstream, &mut stream)?;
+    let response = match response_headers(&mut upstream) {
+        Ok(response) => response,
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+            // No final headers reached FFmpeg yet. Report a transient upstream failure
+            // as HTTP so it can retry even if curl never connected to Emby.
+            let status = download.0.wait()?;
+            if let Some(reason) = retryable_gateway_status(status.code()) {
+                return write!(
+                    stream,
+                    "HTTP/1.1 {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+            return Err(io::Error::other(format!("{err} Requête audio ({status}).")));
+        }
+        Err(err) => return Err(err),
+    };
+    stream.write_all(&response)?;
+    io::copy(&mut upstream, &mut stream)?;
     let status = download.0.wait()?;
     if !status.success() {
         return Err(io::Error::other(format!("requête audio ({status})")));
@@ -196,7 +225,15 @@ fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Res
     Ok(())
 }
 
-fn forward_response(upstream: &mut impl BufRead, client: &mut impl Write) -> io::Result<()> {
+fn retryable_gateway_status(curl_code: Option<i32>) -> Option<&'static str> {
+    match curl_code {
+        Some(28) => Some("504 Gateway Timeout"),
+        Some(5 | 6 | 7 | 18 | 52 | 55 | 56) => Some("502 Bad Gateway"),
+        _ => None,
+    }
+}
+
+fn response_headers(upstream: &mut impl BufRead) -> io::Result<Vec<u8>> {
     // Each relay connection serves one request. FFmpeg must open a new connection for the next seek.
     let mut headers = (&mut *upstream).take(64 * 1024);
     let mut line = Vec::new();
@@ -223,18 +260,22 @@ fn forward_response(upstream: &mut impl BufRead, client: &mut impl Write) -> io:
         }
         if !informational {
             response.extend_from_slice(b"Connection: close\r\n\r\n");
-            client.write_all(&response)?;
-            break;
+            return Ok(response);
         }
     }
-    io::copy(upstream, client)?;
-    Ok(())
 }
 
-fn read_response_line(headers: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<()> {
+fn read_response_line(headers: &mut io::Take<impl BufRead>, line: &mut Vec<u8>) -> io::Result<()> {
     line.clear();
     headers.read_until(b'\n', line)?;
     if !line.ends_with(b"\n") {
+        // Hitting the limit does not mean curl has finished writing to the pipe.
+        if headers.limit() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "En-têtes audio Emby trop volumineux.",
+            ));
+        }
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "En-têtes audio Emby incomplets.",
@@ -246,6 +287,7 @@ fn read_response_line(headers: &mut impl BufRead, line: &mut Vec<u8>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn audio_relay_waits_for_request_data_on_a_nonblocking_socket() {
@@ -272,8 +314,114 @@ mod tests {
     #[test]
     fn audio_relay_announces_connection_close_and_preserves_the_range() {
         let mut response = &b"HTTP/1.1 103 \r\nLink: </hint>\r\n\r\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/12\r\nContent-Length: 4\r\ncOnNection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n\0Ogg"[..];
-        let mut forwarded = Vec::new();
-        forward_response(&mut response, &mut forwarded).unwrap();
-        assert_eq!(forwarded, b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/12\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\0Ogg");
+        let forwarded = response_headers(&mut response).unwrap();
+        assert_eq!(forwarded, b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/12\r\nContent-Length: 4\r\nConnection: close\r\n\r\n");
+        assert_eq!(response, b"\0Ogg");
+    }
+
+    #[test]
+    fn audio_relay_distinguishes_incomplete_headers_from_an_oversized_response() {
+        let mut incomplete = &b"HTTP/1.1 200 OK\r\nContent-Type: "[..];
+        assert_eq!(
+            response_headers(&mut incomplete).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let oversized = vec![b'x'; 65_536];
+        assert_eq!(
+            response_headers(&mut oversized.as_slice())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    #[ignore = "requires curl, FFmpeg and loopback TCP"]
+    fn emby_audio_retries_before_headers_and_resumes_a_partial_body() {
+        let samples: Vec<_> = (0..32_000i16).flat_map(i16::to_le_bytes).collect();
+        let cut = 24_000;
+        let total = samples.len();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let emby = Emby::new(
+            format!("http://{}", server.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let input = MediaInput::emby(emby, "test").unwrap();
+
+        thread::scope(|scope| {
+            let audio = samples.as_slice();
+            let fixture = scope.spawn(move || {
+                for attempt in 0..4 {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let mut stream = loop {
+                        match server.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                assert!(Instant::now() < deadline, "missing request {attempt}");
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(err) => panic!("{err}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut headers = BufReader::new(&stream);
+                    let mut range = None;
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("Range")
+                        {
+                            range = Some(value.trim().to_owned());
+                        }
+                    }
+                    match attempt {
+                        0 => {} // Curl gets an empty reply instead of HTTP headers.
+                        1 => stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+                        2 | 3 => {
+                            let start = if attempt == 2 { 0 } else { cut };
+                            assert_eq!(range, Some(format!("bytes={start}-")));
+                            write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{total}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", total - 1, total - start).unwrap();
+                            if attempt == 2 {
+                                stream.write_all(&audio[..8192]).unwrap();
+                                // Longer than the old curl and FFmpeg deadlines.
+                                thread::sleep(Duration::from_secs(21));
+                                stream.write_all(&audio[8192..cut]).unwrap();
+                            } else {
+                                stream.write_all(&audio[start..]).unwrap();
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            });
+            let mut command = crate::platform::command("ffmpeg");
+            command.args([
+                "-nostdin", "-v", "error", "-xerror", "-f", "s16le", "-ar", "8000", "-ac", "1",
+            ]);
+            input.add_input(&mut command);
+            let output = command
+                .args(["-c:a", "copy", "-f", "s16le", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            fixture.join().unwrap();
+            assert_eq!(output.stdout.len(), samples.len());
+            assert!(
+                output.stdout == samples,
+                "audio bytes changed during the retry"
+            );
+        });
     }
 }

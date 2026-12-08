@@ -9,11 +9,12 @@ use super::appearance::{self, palette};
 use super::artwork::paint_fit;
 use super::columns::{ArtistAlbumOrder, Column as TrackColumn, ColumnContext, Columns, TrackOrder};
 use super::controls::{Icon, IconButtonStyle, icon_button, seek_slider};
-use super::filters::{Filter, PlaylistFilters};
+use super::filters::{Filter, PlaylistFilters, QualityFilter};
 use super::library::{Artwork, Item, Track, TrackSource};
 use super::mcp_export::{Kind as McpExport, Status as McpExportStatus};
 use super::playlist_edit::{Action as MediaChoice, Dialog, Edit, Media};
-use super::{Desktop, LibraryView, Listing, RepeatMode, Slot, Tab};
+use super::preferences::NavigationSection;
+use super::{Desktop, LibraryView, Listing, RepeatMode, Slot, Tab, khz};
 
 pub(super) const PLAYBACK_PADDING: i8 = 9;
 
@@ -290,6 +291,16 @@ fn muted(ui: &Ui, text: impl Into<String>) -> RichText {
     RichText::new(text).color(palette(ui).muted)
 }
 
+fn delete_pressed(ui: &Ui) -> bool {
+    ui.is_enabled()
+        && ui
+            .memory(|memory| memory.focused())
+            .is_none_or(|id| TextEdit::load_state(ui.ctx(), id).is_none())
+        && ui.input_mut(|input| {
+            input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+        })
+}
+
 fn table_cell(ui: &mut Ui, size: [f32; 2], text: RichText, sense: egui::Sense) -> egui::Response {
     let tooltip = text.text().to_string();
     ui.allocate_ui_with_layout(size.into(), Layout::left_to_right(Align::Center), |ui| {
@@ -355,13 +366,6 @@ fn timeline(
     seek
 }
 
-fn khz(rate: u32) -> String {
-    format!(
-        "{} kHz",
-        (f64::from(rate) / 1000.0).to_string().replace('.', ",")
-    )
-}
-
 impl Desktop {
     pub fn show(&mut self, ui: &mut Ui) {
         let colors = palette(ui);
@@ -413,8 +417,6 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(surface(colors.background, 10))
             .show_inside(ui, |ui| self.content(ui, &ctx));
-        self.settings_window(&ctx);
-        self.show_artwork_window(&ctx);
         self.show_playlist_dialog(&ctx);
         self.show_karaoke(&ctx);
         self.update_selection(&ctx);
@@ -504,7 +506,7 @@ impl Desktop {
         } else if !self.search.is_empty() {
             self.search.clear();
             if self.tab == Tab::Library {
-                self.selected = None;
+                self.selection.clear();
             }
             self.load(Slot::Tracks, true, ctx);
         }
@@ -518,7 +520,7 @@ impl Desktop {
         }
         self.search = self.search_input.trim().to_string();
         self.show_library_view(LibraryView::Tracks, ctx);
-        self.selected = None;
+        self.selection.clear();
         if !self.search.is_empty() {
             self.artist = None;
             self.album = None;
@@ -538,16 +540,17 @@ impl Desktop {
                 self.playlist.as_ref(),
                 "",
                 self.playlist_targets(),
+                None,
             ) {
                 Pick::All => {
                     self.playlist = None;
-                    self.selected = None;
+                    self.selection.clear();
                     self.pending_playlist = None;
                 }
                 Pick::Item(item) => self.choose_playlist(*item, false, ctx),
                 Pick::Play(item) => self.choose_playlist(*item, true, ctx),
                 Pick::More => self.load(Slot::Playlists, false, ctx),
-                Pick::Media(id, choice) => self.media_choice(Media::Playlist(id), choice, ctx),
+                Pick::Media(media, choice) => self.media_choice(media, choice, ctx),
                 Pick::None => {}
             }
             return;
@@ -555,18 +558,22 @@ impl Desktop {
         let available = ui.available_height();
         let header = 28.0;
         ui.spacing_mut().item_spacing.y = 0.0;
-        let count = self.accordions.iter().filter(|&&open| open).count();
-        let extra = (available - 4.0 * header).max(0.0);
+        let sections = [
+            (NavigationSection::Artists, "Artistes"),
+            (NavigationSection::Albums, "Albums"),
+            (NavigationSection::Genres, "Genres"),
+            (NavigationSection::Years, "Années"),
+            (NavigationSection::Quality, "Qualité"),
+        ];
+        let count = self.interface.navigation_sections.len();
+        let extra = (available - sections.len() as f32 * header).max(0.0);
         let share = if count == 0 {
             0.0
         } else {
             extra / count as f32
         };
-        for (index, title) in ["Artistes", "Albums", "Genres", "Années"]
-            .into_iter()
-            .enumerate()
-        {
-            let open = self.accordions[index];
+        for (section, title) in sections {
+            let open = self.interface.navigation_sections.contains(&section);
             let height = header + if open { share } else { 0.0 };
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), height),
@@ -574,7 +581,19 @@ impl Desktop {
                 |ui| {
                     ui.set_min_height(height);
                     if accordion_header(ui, title, open, header).clicked() {
-                        self.accordions[index] = !open;
+                        if open {
+                            self.interface.navigation_sections.remove(&section);
+                        } else {
+                            self.interface.navigation_sections.insert(section);
+                        }
+                        self.interface_changed(ctx);
+                        if section == NavigationSection::Quality && !open && self.catalog.is_none()
+                        {
+                            let tracks = self.listing(Slot::Tracks);
+                            if tracks.more || tracks.loading {
+                                self.load(Slot::Tracks, true, ctx);
+                            }
+                        }
                     }
                     if !open {
                         return;
@@ -583,8 +602,8 @@ impl Desktop {
                     let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
                     content.set_clip_rect(ui.clip_rect().intersect(body));
                     let ui = &mut content;
-                    match index {
-                        0 => {
+                    match section {
+                        NavigationSection::Artists => {
                             search_field(
                                 ui,
                                 &mut self.artist_search,
@@ -601,17 +620,16 @@ impl Desktop {
                                 self.artist.as_ref(),
                                 &self.artist_search,
                                 self.playlist_targets(),
+                                None,
                             ) {
                                 Pick::Item(item) => self.select_artist(Some(*item), ctx),
                                 Pick::All => self.select_artist(None, ctx),
                                 Pick::More => self.load(Slot::Artists, false, ctx),
-                                Pick::Media(id, choice) => {
-                                    self.media_choice(Media::Artist(id), choice, ctx)
-                                }
+                                Pick::Media(media, choice) => self.media_choice(media, choice, ctx),
                                 _ => {}
                             }
                         }
-                        1 => {
+                        NavigationSection::Albums => {
                             search_field(
                                 ui,
                                 &mut self.album_search,
@@ -624,21 +642,23 @@ impl Desktop {
                                 ui,
                                 Slot::Albums,
                                 "Tous les albums",
-                                self.listing(Slot::Albums),
+                                &self.listings[Slot::Albums as usize],
                                 self.album.as_ref(),
                                 &self.album_search,
-                                self.playlist_targets(),
+                                PlaylistTargets::new(
+                                    &self.listings[Slot::Playlists as usize].items,
+                                    self.server.is_some() && !self.playlist_busy,
+                                ),
+                                Some(&mut self.album_selection),
                             ) {
                                 Pick::Item(item) => self.select_album(Some(*item), ctx),
                                 Pick::All => self.select_album(None, ctx),
                                 Pick::More => self.load(Slot::Albums, false, ctx),
-                                Pick::Media(id, choice) => {
-                                    self.media_choice(Media::Album(id), choice, ctx)
-                                }
+                                Pick::Media(media, choice) => self.media_choice(media, choice, ctx),
                                 _ => {}
                             }
                         }
-                        2 => {
+                        NavigationSection::Genres => {
                             if let Some(selected) = facet_list(
                                 ui,
                                 "genres",
@@ -650,11 +670,11 @@ impl Desktop {
                                 self.genre = selected;
                                 self.show_library_view(LibraryView::Tracks, ctx);
                                 self.artist_tracks = true;
-                                self.selected = None;
+                                self.selection.clear();
                                 self.load(Slot::Tracks, true, ctx);
                             }
                         }
-                        _ => {
+                        NavigationSection::Years => {
                             if let Some(selected) = facet_list(
                                 ui,
                                 "années",
@@ -666,8 +686,17 @@ impl Desktop {
                                 self.year = selected;
                                 self.show_library_view(LibraryView::Tracks, ctx);
                                 self.artist_tracks = true;
-                                self.selected = None;
+                                self.selection.clear();
                                 self.load(Slot::Tracks, true, ctx);
+                            }
+                        }
+                        NavigationSection::Quality => {
+                            let qualities = &self.listing(Slot::Tracks).qualities;
+                            if let Some(quality) =
+                                quality_list(ui, qualities, self.quality.as_ref())
+                                && quality != self.quality
+                            {
+                                self.select_quality(quality, ctx);
                             }
                         }
                     }
@@ -753,6 +782,7 @@ impl Desktop {
                     Some(LibraryNavigation::Library) => {
                         self.genre = None;
                         self.year = None;
+                        self.quality = None;
                         self.select_artist(None, ctx);
                     }
                     Some(LibraryNavigation::Artist) => self.select_album(None, ctx),
@@ -875,7 +905,7 @@ impl Desktop {
         }
         let order = self.ordered_items(slot);
         let active_item = self.active_item(slot);
-        let listing = self.listing(slot);
+        let listing = &self.listings[slot as usize];
         if let Some(error) = &listing.error {
             ui.label(RichText::new(error).color(palette(ui).warning));
             if ui.button("Réessayer").clicked() {
@@ -939,37 +969,13 @@ impl Desktop {
         let columns = self.interface.tables.get(column_context);
         let table = TrackTable::new(ui, columns);
         let column_update = table.header(ui, columns, true);
-        let mut action = RowAction::None;
-        let edited_playlist = self.playlist.as_ref().filter(|item| {
-            slot == Slot::PlaylistTracks
-                && item.is_editable_playlist()
-                && self.server.is_some()
-                && !self.playlist_busy
-        });
-        let menu = RowMenu {
-            playlists: self.playlist_targets(),
-            edit_playlist: edited_playlist.is_some(),
-            ..Default::default()
-        };
-        let center = if self.follow_playing {
-            active_item.and_then(|item_index| {
-                order.as_deref().map_or(Some(item_index), |indices| {
-                    indices.iter().position(|&index| index == item_index)
-                })
-            })
-        } else {
-            None
-        };
-        let mut selected = if center.is_some() {
-            active_item
-        } else {
-            self.selected
-        };
-        let rows = if listing.more || listing.loading {
-            1
-        } else {
-            0
-        };
+        let edit_playlist = slot == Slot::PlaylistTracks
+            && self
+                .playlist
+                .as_ref()
+                .is_some_and(Item::is_editable_playlist)
+            && self.server.is_some()
+            && !self.playlist_busy;
         let list_scope = (
             self.tab,
             self.artist.as_ref().map(|item| &item.id),
@@ -978,94 +984,170 @@ impl Desktop {
             &self.search,
             &self.genre,
             self.year,
+            self.quality,
             (slot == Slot::PlaylistTracks).then_some(&self.playlist_filters),
         );
+        self.selection.enter(egui::Id::new((
+            "track-selection",
+            list_scope,
+            listing.reset_version,
+        )));
+        let remove = edit_playlist && self.playlist_dialog.is_none() && delete_pressed(ui);
+        if self.selection.extending {
+            self.follow_playing = false;
+        }
+        let center = if self.follow_playing && !remove {
+            active_item.and_then(|index| {
+                order.as_deref().map_or(Some(index), |indices| {
+                    indices.iter().position(|&item| item == index)
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(active) = active_item.filter(|_| center.is_some()) {
+            self.selection.click(active, None, egui::Modifiers::NONE);
+            self.follow_playing = false;
+        }
+        let menu = RowMenu {
+            playlists: self.playlist_targets(),
+            edit_playlist,
+            ..Default::default()
+        };
+        let mut action = None;
+        let mut more = false;
+        let tail = usize::from(listing.more || listing.loading);
         ScrollArea::vertical()
             .id_salt(("tracks", list_scope))
             .auto_shrink([false, false])
-            .show_rows(ui, TRACK_ROW, visible + rows, |ui, range| {
+            .show_rows(ui, TRACK_ROW, visible + tail, |ui, range| {
                 if let Some(target) = center {
                     center_track_row(ui, range.start, target);
                 }
-                for index in range {
-                    if index >= visible {
+                for row in range {
+                    if row >= visible {
                         if listing.loading {
                             ui.spinner();
-                        } else if ui.button("Afficher plus de titres").clicked() {
-                            action = RowAction::More;
+                        } else {
+                            more = ui.button("Afficher plus de titres").clicked();
                         }
                         continue;
                     }
-                    let item_index = order.as_deref().map_or(index, |indices| indices[index]);
-                    let item = &listing.items[item_index];
-                    let track = Track::from(item);
+                    let index = order.as_deref().map_or(row, |indices| indices[row]);
+                    let item = &listing.items[index];
+                    let selected = self.selection.indices.contains(&index);
                     if let Some(operation) = table.row(
                         ui,
-                        item_index,
-                        &track,
+                        row,
+                        index,
+                        &Track::from(item),
                         Some(item),
-                        active_item == Some(item_index),
-                        selected == Some(item_index),
-                        menu,
+                        active_item == Some(index),
+                        selected,
+                        RowMenu {
+                            batch: selected && self.selection.indices.len() > 1,
+                            ..menu
+                        },
                     ) {
-                        selected = Some(item_index);
-                        action = match operation {
-                            RowOperation::Play if item.is_audio() => RowAction::Play(index),
-                            RowOperation::Media(choice) if item.is_audio() => {
-                                RowAction::Media(Media::Track(Box::new(track)), choice)
-                            }
-                            RowOperation::Play | RowOperation::Media(_) => RowAction::NotAudio,
-                            RowOperation::Artist => RowAction::Artist(track),
-                            RowOperation::Album => RowAction::Album(track),
-                            RowOperation::ArtistMenu(choice) => {
-                                track.artist_id.map_or(RowAction::None, |id| {
-                                    RowAction::Media(Media::Artist(id), choice)
-                                })
-                            }
-                            RowOperation::AlbumMenu(choice) => {
-                                track.album_id.map_or(RowAction::None, |id| {
-                                    RowAction::Media(Media::Album(id), choice)
-                                })
-                            }
-                            RowOperation::PlaylistEntry(edit) => edited_playlist
-                                .zip(item.playlist_item_id.as_ref())
-                                .map_or(RowAction::None, |(playlist, entry)| {
-                                    RowAction::Edit(match edit {
-                                        Some(direction) => Edit::Move {
-                                            id: playlist.id.clone(),
-                                            entry: entry.clone(),
-                                            direction,
-                                        },
-                                        None => Edit::Remove {
-                                            id: playlist.id.clone(),
-                                            entry: entry.clone(),
-                                        },
-                                    })
-                                }),
-                            _ => RowAction::None,
-                        };
+                        action = Some((row, index, operation));
                     }
                 }
             });
-        self.selected = selected;
-        if center.is_some() {
-            self.follow_playing = false;
-        }
         if let Some(columns) = column_update {
             *self.interface.tables.get_mut(column_context) = columns;
             self.interface_changed(ctx);
         }
-        match action {
-            RowAction::More => self.load(slot, false, ctx),
-            RowAction::Play(index) => self.play_from_listing(slot, index, ctx),
-            RowAction::Artist(track) => self.open_track_artist(&track, ctx),
-            RowAction::Album(track) => self.open_track_album(&track, ctx),
-            RowAction::Media(media, choice) => self.media_choice(media, choice, ctx),
-            RowAction::Edit(edit) => self.edit_playlist(edit, ctx),
-            RowAction::NotAudio => {
+        if more {
+            self.load(slot, false, ctx);
+        }
+        if remove {
+            egui::Popup::close_all(ctx);
+            self.remove_playlist_entries(order.as_deref(), ctx);
+            return;
+        }
+        let Some((row, index, operation)) = action else {
+            return;
+        };
+        if matches!(operation, RowOperation::Select) {
+            self.selection
+                .click(index, order.as_deref(), ui.input(|input| input.modifiers));
+            return;
+        }
+        self.selection.context(index);
+        let item = &self.listing(slot).items[index];
+        let track = Track::from(item);
+        match operation {
+            RowOperation::Play if item.is_audio() => self.play_from_listing(slot, row, ctx),
+            RowOperation::Play => {
                 self.error = Some("Cette entrée ne contient pas de piste audio.".into())
             }
-            RowAction::None => {}
+            RowOperation::Artist => self.open_track_artist(&track, ctx),
+            RowOperation::Album => self.open_track_album(&track, ctx),
+            RowOperation::Media(choice) => {
+                let listing = self.listing(slot);
+                let tracks = self
+                    .selection
+                    .ordered(order.as_deref())
+                    .into_iter()
+                    .map(|index| &listing.items[index])
+                    .filter(|item| item.is_audio())
+                    .map(|item| Media::Track(Box::new(Track::from(item))))
+                    .collect();
+                self.media_choice(Media::Many(tracks), choice, ctx);
+            }
+            RowOperation::ArtistMenu(choice) => {
+                if let Some(id) = track.artist_id {
+                    self.media_choice(Media::Artist(id), choice, ctx);
+                }
+            }
+            RowOperation::AlbumMenu(choice) => {
+                if let Some(id) = track.album_id {
+                    self.media_choice(Media::Album(id), choice, ctx);
+                }
+            }
+            RowOperation::PlaylistEntry(None) => {
+                self.remove_playlist_entries(order.as_deref(), ctx)
+            }
+            RowOperation::PlaylistEntry(Some(direction)) => {
+                if let Some((playlist, entry)) = self.playlist.as_ref().zip(track.playlist_item_id)
+                {
+                    self.edit_playlist(
+                        Edit::Move {
+                            id: playlist.id.clone(),
+                            entry,
+                            direction,
+                        },
+                        ctx,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_playlist_entries(&mut self, order: Option<&[usize]>, ctx: &Context) {
+        let Some(playlist) = self
+            .playlist
+            .as_ref()
+            .filter(|item| item.is_editable_playlist())
+        else {
+            return;
+        };
+        let listing = self.listing(Slot::PlaylistTracks);
+        let entries: Vec<_> = self
+            .selection
+            .ordered(order)
+            .into_iter()
+            .filter_map(|index| listing.items.get(index)?.playlist_item_id.clone())
+            .collect();
+        if !entries.is_empty() {
+            self.edit_playlist(
+                Edit::Remove {
+                    id: playlist.id.clone(),
+                    entries,
+                },
+                ctx,
+            );
         }
     }
 
@@ -1074,6 +1156,7 @@ impl Desktop {
             || self.album.is_some()
             || self.genre.is_some()
             || self.year.is_some()
+            || self.quality.is_some()
             || !self.search.is_empty()
     }
 
@@ -1082,6 +1165,7 @@ impl Desktop {
             return;
         }
         let year = self.year.map(|year| year.to_string());
+        let quality = self.quality.map(QualityFilter::label);
         let filters = [
             (
                 Filter::Artist,
@@ -1093,6 +1177,7 @@ impl Desktop {
             ),
             (Filter::Genre, self.genre.as_deref()),
             (Filter::Year, year.as_deref()),
+            (Filter::Quality, quality.as_deref()),
             (
                 Filter::Search,
                 Some(self.search.as_str()).filter(|text| !text.is_empty()),
@@ -1280,7 +1365,7 @@ impl Desktop {
         ctx: &Context,
     ) {
         let order = album_order.map(|order| self.ordered_artist_albums(order));
-        let list = self.listing(slot);
+        let list = &self.listings[slot as usize];
         let artists = slot == Slot::Artists;
         let filter = if artists {
             &self.artist_search
@@ -1294,6 +1379,13 @@ impl Desktop {
             filter,
             album_order,
         ));
+        self.selection.enter(egui::Id::new((
+            "grid-selection",
+            slot as usize,
+            self.artist.as_ref().map(|item| &item.id),
+            filter,
+            list.reset_version,
+        )));
         let matched = matching_names(&list.items, filter, order.as_deref())
             .map(|matches| matches.collect::<Vec<_>>());
         let indices = matched.as_deref().or(order.as_deref());
@@ -1302,6 +1394,7 @@ impl Desktop {
         let mut clicked_image = None;
         let mut preview = None;
         let mut menu = None;
+        let mut selection_click = None;
         let mut more = false;
         let mut requested = Vec::new();
         let columns = (ui.available_width() / 156.0).floor().max(1.0) as usize;
@@ -1345,13 +1438,24 @@ impl Desktop {
                             {
                                 requested.push(key.clone());
                             }
+                            let selected = !artists && self.selection.indices.contains(&index);
                             let (response, art) = ui
-                                .push_id(&item.id, |ui| item_tile(ui, item, cover, width, !artists))
+                                .push_id(&item.id, |ui| {
+                                    item_tile(ui, item, cover, width, !artists, selected)
+                                })
                                 .inner;
                             if let Some(choice) =
                                 media_context_menu(&response, self.playlist_targets(), true)
                             {
-                                menu = Some((item.id.clone(), choice));
+                                menu = Some((index, choice));
+                            } else if !artists && response.secondary_clicked() {
+                                selection_click = Some((index, None));
+                            } else if !artists
+                                && response.clicked()
+                                && let modifiers = ui.input(|input| input.modifiers)
+                                && (modifiers.command || modifiers.ctrl || modifiers.shift)
+                            {
+                                selection_click = Some((index, Some(modifiers)));
                             } else {
                                 match tile_click(&response, art, cover.is_some()) {
                                     Some(TileClick::Preview) => {
@@ -1372,6 +1476,29 @@ impl Desktop {
                 }
             },
         );
+        if let Some((index, modifiers)) = selection_click {
+            self.pending_grid_item = None;
+            if let Some(modifiers) = modifiers {
+                self.selection.click(index, indices, modifiers);
+            } else {
+                self.selection.context(index);
+            }
+        }
+        let media = menu.map(|(index, choice)| {
+            let media = if artists {
+                Media::Artist(list.items[index].id.clone())
+            } else {
+                self.selection.context(index);
+                Media::Many(
+                    self.selection
+                        .ordered(indices)
+                        .into_iter()
+                        .map(|index| Media::Album(list.items[index].id.clone()))
+                        .collect(),
+                )
+            };
+            (media, choice)
+        });
         for key in requested {
             self.request_grid_cover(key, ctx);
         }
@@ -1397,17 +1524,9 @@ impl Desktop {
         {
             picked = Some(item);
         }
-        if let Some((id, choice)) = menu {
+        if let Some((media, choice)) = media {
             self.pending_grid_item = None;
-            self.media_choice(
-                if artists {
-                    Media::Artist(id)
-                } else {
-                    Media::Album(id)
-                },
-                choice,
-                ctx,
-            );
+            self.media_choice(media, choice, ctx);
         }
         if let Some(item) = picked {
             if artists {
@@ -1423,6 +1542,18 @@ impl Desktop {
 
     fn queue_view(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label(RichText::new("File d’attente").strong());
+        if ui
+            .add_enabled(
+                self.has_queued_tracks(),
+                egui::Button::new("Vider la file d’attente"),
+            )
+            .clicked()
+            && let Err(error) = self.clear_queue()
+        {
+            self.error = Some(format!(
+                "Impossible d’enregistrer la file d’attente · {error}"
+            ));
+        }
         if self.awaiting_scoped_catalog() {
             ui.label(muted(ui, "Actualisation des dossiers synchronisés…"));
             return;
@@ -1439,26 +1570,35 @@ impl Desktop {
         let table = TrackTable::new(ui, columns);
         let column_update = table.header(ui, columns, false);
         let mut action = None;
+        let batch_can_add = self.selection.indices.iter().any(|&index| {
+            self.queue
+                .get(index)
+                .is_some_and(|track| matches!(track.source, TrackSource::Emby(_)))
+        });
         ScrollArea::vertical().id_salt("queue").show_rows(
             ui,
             TRACK_ROW,
             self.queue.len(),
             |ui, range| {
-                for idx in range {
+                for index in range {
+                    let selected = self.selection.indices.contains(&index);
                     if let Some(operation) = table.row(
                         ui,
-                        idx,
-                        &self.queue[idx],
+                        index,
+                        index,
+                        &self.queue[index],
                         None,
                         false,
-                        self.selected == Some(idx),
+                        selected,
                         RowMenu {
                             playlists: self.playlist_targets(),
                             queue: true,
+                            batch: selected && self.selection.indices.len() > 1,
+                            batch_can_add,
                             ..Default::default()
                         },
                     ) {
-                        action = Some((idx, operation));
+                        action = Some((index, operation));
                     }
                 }
             },
@@ -1467,47 +1607,73 @@ impl Desktop {
             *self.interface.tables.get_mut(ColumnContext::Queue) = columns;
             self.interface_changed(ctx);
         }
-        if let Some((index, _)) = &action {
-            self.selected = Some(*index);
+        if self.playlist_dialog.is_none() && delete_pressed(ui) {
+            egui::Popup::close_all(ctx);
+            self.remove_queued_selection();
+            return;
         }
-        match action {
-            Some((index, RowOperation::Artist)) => {
-                self.open_track_artist(&self.queue[index].clone(), ctx);
-            }
-            Some((index, RowOperation::Album)) => {
-                self.open_track_album(&self.queue[index].clone(), ctx);
-            }
-            Some((index, RowOperation::Play)) => {
+        let Some((index, operation)) = action else {
+            return;
+        };
+        if matches!(operation, RowOperation::Select) {
+            self.selection
+                .click(index, None, ui.input(|input| input.modifiers));
+            return;
+        }
+        self.selection.context(index);
+        match operation {
+            RowOperation::Artist => self.open_track_artist(&self.queue[index].clone(), ctx),
+            RowOperation::Album => self.open_track_album(&self.queue[index].clone(), ctx),
+            RowOperation::Play => {
                 if let Some(track) = self.queue.remove(index) {
+                    self.selection.clear();
                     self.play_direct(track, ctx);
                 }
             }
-            Some((index, RowOperation::Media(choice))) => {
-                self.media_choice(
-                    Media::Track(Box::new(self.queue[index].clone())),
-                    choice,
-                    ctx,
-                );
+            RowOperation::Media(choice) => {
+                let tracks = self
+                    .selection
+                    .indices
+                    .iter()
+                    .filter_map(|&index| self.queue.get(index))
+                    .map(|track| Media::Track(Box::new(track.clone())))
+                    .collect();
+                self.media_choice(Media::Many(tracks), choice, ctx);
             }
-            Some((index, RowOperation::ArtistMenu(choice))) => {
+            RowOperation::ArtistMenu(choice) => {
                 if let Some(id) = self.queue[index].artist_id.clone() {
                     self.media_choice(Media::Artist(id), choice, ctx);
                 }
             }
-            Some((index, RowOperation::AlbumMenu(choice))) => {
+            RowOperation::AlbumMenu(choice) => {
                 if let Some(id) = self.queue[index].album_id.clone() {
                     self.media_choice(Media::Album(id), choice, ctx);
                 }
             }
-            Some((index, RowOperation::Remove)) => {
-                self.queue.remove(index);
+            RowOperation::Remove => self.remove_queued_selection(),
+            RowOperation::Up if index > 0 => {
+                self.queue.swap(index, index - 1);
+                self.selection.click(index - 1, None, egui::Modifiers::NONE);
             }
-            Some((index, RowOperation::Up)) if index > 0 => self.queue.swap(index, index - 1),
-            Some((index, RowOperation::Down)) if index + 1 < self.queue.len() => {
-                self.queue.swap(index, index + 1)
+            RowOperation::Down if index + 1 < self.queue.len() => {
+                self.queue.swap(index, index + 1);
+                self.selection.click(index + 1, None, egui::Modifiers::NONE);
             }
             _ => {}
         }
+    }
+
+    fn remove_queued_selection(&mut self) {
+        if self.selection.indices.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        self.queue.retain(|_| {
+            let keep = !self.selection.indices.contains(&index);
+            index += 1;
+            keep
+        });
+        self.selection.clear();
     }
 
     fn details(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -1562,6 +1728,7 @@ impl Desktop {
         ui.painter().rect_filled(rect, 9.0, colors.control);
         let targets = self.playlist_targets();
         let mut action = None;
+        let mut destination = None;
         if let Some(cover) = &self.cover {
             paint_fit(ui, rect, cover);
             let response = response.on_hover_text("Double-clic pour agrandir");
@@ -1615,13 +1782,39 @@ impl Desktop {
                 (&track.album, track.album_id.as_ref(), false),
             ] {
                 if !name.is_empty() {
+                    let linked =
+                        id.is_some() || (artist && matches!(&track.source, TrackSource::Emby(_)));
+                    let text = if linked {
+                        RichText::new(name).color(colors.link)
+                    } else {
+                        muted(ui, name)
+                    };
                     let response = ui
                         .add(
-                            Label::new(muted(ui, name))
+                            Label::new(text)
                                 .truncate()
-                                .sense(egui::Sense::click()),
+                                .selectable(false)
+                                .sense(if linked {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                }),
                         )
                         .on_hover_text(name);
+                    let response = if linked {
+                        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    } else {
+                        response
+                    };
+                    if response.clicked() {
+                        destination = if artist {
+                            self.track_artist(track)
+                                .map(|item| (NavigationSection::Artists, item))
+                        } else {
+                            self.track_album(track)
+                                .map(|item| (NavigationSection::Albums, item))
+                        };
+                    }
                     if let Some(id) = id
                         && let Some(choice) = media_context_menu(&response, targets, true)
                     {
@@ -1639,43 +1832,79 @@ impl Desktop {
         } else {
             ui.label(muted(ui, "Aucun morceau en cours"));
         }
+        if let Some((section, item)) = destination {
+            self.open_playing_section(section, ctx);
+            if section == NavigationSection::Artists {
+                self.select_artist(Some(item), ctx);
+            } else {
+                self.select_album(Some(item), ctx);
+            }
+        }
         if let Some((media, choice)) = action {
             self.media_choice(media, choice, ctx);
         }
         if let Some(format) = &self.playback.technical {
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                let container = format
-                    .container
-                    .split(',')
-                    .next()
-                    .filter(|name| *name != "-")
-                    .unwrap_or_default()
-                    .to_uppercase();
-                ui.label(muted(
-                    ui,
-                    if container.is_empty() || container.eq_ignore_ascii_case(&format.codec) {
-                        format.codec.clone()
-                    } else {
-                        format!("{} · {container}", format.codec)
-                    },
-                ));
-                if format.rate > 0 {
-                    ui.label(muted(ui, khz(format.rate)));
-                }
-                if format.bitrate > 0 {
-                    ui.label(muted(ui, format!("{} kb/s", format.bitrate.div_ceil(1000))));
-                }
-                if format.bits > 0 {
-                    ui.label(muted(ui, format!("{} bits", format.bits)));
-                }
-                if format.channels > 0 {
-                    ui.label(muted(ui, format!("{} canaux", format.channels)));
-                }
-                if format.bpm > 0.0 {
-                    ui.label(muted(ui, format!("{} BPM", format.bpm)));
-                }
-            });
+            let open_quality = ui
+                .horizontal_wrapped(|ui| {
+                    let container = format
+                        .container
+                        .split(',')
+                        .next()
+                        .filter(|name| *name != "-")
+                        .unwrap_or_default()
+                        .to_uppercase();
+                    let codec =
+                        if container.is_empty() || container.eq_ignore_ascii_case(&format.codec) {
+                            format.codec.clone()
+                        } else {
+                            format!("{} · {container}", format.codec)
+                        };
+                    let mut clicked = false;
+                    for label in [
+                        Some(codec),
+                        (format.rate > 0).then(|| khz(format.rate)),
+                        (format.bitrate > 0)
+                            .then(|| format!("{} kb/s", format.bitrate.div_ceil(1000))),
+                        (format.bits > 0).then(|| format!("{} bits", format.bits)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        clicked |= ui
+                            .link(label)
+                            .on_hover_text("Voir les titres de cette qualité")
+                            .clicked();
+                    }
+                    if format.channels > 0 {
+                        ui.label(muted(ui, format!("{} canaux", format.channels)));
+                    }
+                    if format.bpm > 0.0 {
+                        ui.label(muted(ui, format!("{} BPM", format.bpm)));
+                    }
+                    clicked
+                })
+                .inner;
+            if open_quality {
+                let quality = self.playing_quality(format);
+                self.open_playing_section(NavigationSection::Quality, ctx);
+                self.album = None;
+                self.search.clear();
+                self.search_input.clear();
+                self.select_quality(Some(quality), ctx);
+            }
+        }
+    }
+
+    fn open_playing_section(&mut self, section: NavigationSection, ctx: &Context) {
+        if self.interface.navigation_sections.insert(section) {
+            self.interface_changed(ctx);
+        }
+        self.genre = None;
+        self.year = None;
+        self.quality = None;
+        if section != NavigationSection::Artists && self.artist.take().is_some() {
+            self.load(Slot::Albums, true, ctx);
         }
     }
 
@@ -1828,7 +2057,7 @@ impl Desktop {
                 ui.place(loading, egui::Spinner::new().size(14.0));
             }
             self.playback.meters.show(ui);
-            self.transport_timeline(ui, ctx);
+            self.transport_timeline(ui);
         });
         if let Some(error) = &self.error {
             ui.add_space(f32::from(PLAYBACK_PADDING));
@@ -1845,7 +2074,7 @@ impl Desktop {
         }
     }
 
-    fn transport_timeline(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn transport_timeline(&mut self, ui: &mut Ui) {
         let mut position = self
             .pending_seek
             .unwrap_or_else(|| self.playback.position());
@@ -1861,7 +2090,7 @@ impl Desktop {
         }
         if seek.drag_stopped() || (seek.changed() && !seek.dragged()) {
             self.pending_seek = None;
-            self.seek(position, ctx);
+            self.seek(position);
         }
     }
 
@@ -1886,88 +2115,69 @@ impl Desktop {
         "Sortie par défaut"
     }
 
-    fn settings_window(&mut self, ctx: &Context) {
-        if !self.settings_open {
+    pub(super) fn show_settings(&mut self, ui: &mut Ui) {
+        if ui.input(|input| {
+            input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
+        }) {
+            self.close_settings(ui.ctx());
             return;
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("rumby-settings"),
-            egui::ViewportBuilder::default()
-                .with_title("Réglages de Rumby")
-                .with_app_id("Rumby")
-                .with_inner_size([620.0, 610.0])
-                .with_min_inner_size([440.0, 390.0]),
-            |ui, _| {
-                if ui.input(|input| {
-                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-                }) {
+        Panel::bottom("settings-footer")
+            .resizable(false)
+            .frame(surface(palette(ui).panel, 12))
+            .show_inside(ui, |ui| {
+                let close = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(accent(ui, "Enregistrer les réglages")).clicked()
+                            && self.save_settings(ui.ctx())
+                        {
+                            return true;
+                        }
+                        ui.button("Annuler").clicked()
+                    })
+                    .inner;
+                if close {
                     self.close_settings(ui.ctx());
-                    return;
                 }
-                Panel::bottom("settings-footer")
-                    .resizable(false)
-                    .frame(surface(palette(ui).panel, 12))
-                    .show_inside(ui, |ui| {
-                        let close = ui
-                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(accent(ui, "Enregistrer les réglages")).clicked()
-                                    && self.save_settings(ui.ctx())
-                                {
-                                    return true;
-                                }
-                                ui.button("Annuler").clicked()
-                            })
-                            .inner;
-                        if close {
-                            self.close_settings(ui.ctx());
+                if let Some(error) = &self.preferences_error {
+                    ui.label(RichText::new(error).color(palette(ui).warning));
+                }
+            });
+        Panel::top("settings-sections")
+            .resizable(false)
+            .frame(surface(palette(ui).panel, 12))
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.appearance_open, false, "Général");
+                    ui.selectable_value(&mut self.appearance_open, true, "Apparence");
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(surface(palette(ui).background, 14))
+            .show_inside(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt(("settings-content", self.appearance_open))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.appearance_open {
+                            if let Some(theme) =
+                                appearance::gallery(ui, self.draft_theme, &self.system_palettes)
+                            {
+                                self.preview_theme(theme, ui.ctx());
+                            }
+                        } else {
+                            let ctx = ui.ctx().clone();
+                            self.settings_content(ui, &ctx);
                         }
-                        if let Some(error) = &self.preferences_error {
-                            ui.label(RichText::new(error).color(palette(ui).warning));
-                        }
                     });
-                Panel::top("settings-sections")
-                    .resizable(false)
-                    .frame(surface(palette(ui).panel, 12))
-                    .show_inside(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.appearance_open, false, "Général");
-                            ui.selectable_value(&mut self.appearance_open, true, "Apparence");
-                        });
-                    });
-                egui::CentralPanel::default()
-                    .frame(surface(palette(ui).background, 14))
-                    .show_inside(ui, |ui| {
-                        ScrollArea::vertical()
-                            .id_salt(("settings-content", self.appearance_open))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if self.appearance_open {
-                                    if let Some(theme) = appearance::gallery(
-                                        ui,
-                                        self.draft_theme,
-                                        &self.system_palettes,
-                                    ) {
-                                        self.preview_theme(theme, ui.ctx());
-                                    }
-                                } else {
-                                    let ctx = ui.ctx().clone();
-                                    self.settings_content(ui, &ctx);
-                                }
-                            });
-                    });
-            },
-        );
+            });
     }
 
     fn playlist_targets(&self) -> PlaylistTargets<'_> {
-        if self.server.is_some() && !self.playlist_busy {
-            PlaylistTargets {
-                items: &self.listing(Slot::Playlists).items,
-                can_create: true,
-            }
-        } else {
-            PlaylistTargets::default()
-        }
+        PlaylistTargets::new(
+            &self.listing(Slot::Playlists).items,
+            self.server.is_some() && !self.playlist_busy,
+        )
     }
 
     fn media_choice(&mut self, media: Media, choice: MediaChoice, ctx: &Context) {
@@ -2388,7 +2598,7 @@ enum Pick {
     All,
     Item(Box<Item>),
     Play(Box<Item>),
-    Media(String, MediaChoice),
+    Media(Media, MediaChoice),
     More,
 }
 
@@ -2406,6 +2616,7 @@ fn matching_names<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn nav_list(
     ui: &mut Ui,
     slot: Slot,
@@ -2414,10 +2625,21 @@ fn nav_list(
     selected: Option<&Item>,
     filter: &str,
     playlists: PlaylistTargets<'_>,
+    mut selection: Option<&mut super::Selection>,
 ) -> Pick {
     let mut pick = Pick::None;
     if navigation_row(ui, all, selected.is_none(), true).clicked() {
         pick = Pick::All;
+        if let Some(selection) = &mut selection {
+            selection.clear();
+        }
+    }
+    if let Some(selection) = &mut selection {
+        selection.enter(egui::Id::new((
+            "album-navigation",
+            filter,
+            list.reset_version,
+        )));
     }
     let matched =
         matching_names(&list.items, filter, None).map(|matches| matches.collect::<Vec<_>>());
@@ -2430,17 +2652,49 @@ fn nav_list(
         .show_rows(ui, NAV_ROW, count + usize::from(tail), |ui, rows| {
             for index in rows {
                 if index < count {
-                    let item =
-                        &list.items[matched.as_ref().map_or(index, |indices| indices[index])];
-                    let active = selected.is_some_and(|selected| item.id == selected.id);
+                    let index = matched.as_ref().map_or(index, |indices| indices[index]);
+                    let item = &list.items[index];
+                    let active = selected.is_some_and(|selected| item.id == selected.id)
+                        || selection
+                            .as_ref()
+                            .is_some_and(|selection| selection.indices.contains(&index));
                     let response = ui
                         .push_id(&item.id, |ui| navigation_row(ui, &item.name, active, false))
                         .inner;
                     if let Some(choice) = media_context_menu(&response, playlists, true) {
-                        pick = Pick::Media(item.id.clone(), choice);
+                        let media = if let Some(selection) = &mut selection {
+                            selection.context(index);
+                            Media::Many(
+                                selection
+                                    .ordered(matched.as_deref())
+                                    .into_iter()
+                                    .map(|index| Media::Album(list.items[index].id.clone()))
+                                    .collect(),
+                            )
+                        } else {
+                            match slot {
+                                Slot::Artists => Media::Artist(item.id.clone()),
+                                Slot::Albums => Media::Album(item.id.clone()),
+                                Slot::Playlists => Media::Playlist(item.id.clone()),
+                                _ => unreachable!(),
+                            }
+                        };
+                        pick = Pick::Media(media, choice);
+                    } else if response.secondary_clicked()
+                        && let Some(selection) = &mut selection
+                    {
+                        selection.context(index);
                     } else if slot == Slot::Playlists && response.double_clicked() {
                         pick = Pick::Play(Box::new(item.clone()));
                     } else if response.clicked() {
+                        if let Some(selection) = &mut selection {
+                            let modifiers = ui.input(|input| input.modifiers);
+                            if modifiers.command || modifiers.ctrl || modifiers.shift {
+                                selection.click(index, matched.as_deref(), modifiers);
+                                continue;
+                            }
+                            selection.clear();
+                        }
                         pick = Pick::Item(Box::new(item.clone()));
                     }
                 } else if list.loading {
@@ -2484,6 +2738,24 @@ fn facet_list<T: Clone + PartialEq>(
             }
         });
     choice
+}
+
+fn quality_list(
+    ui: &mut Ui,
+    options: &[QualityFilter],
+    selected: Option<&QualityFilter>,
+) -> Option<Option<QualityFilter>> {
+    if options.is_empty() && selected.is_none() {
+        return None;
+    }
+    facet_list(
+        ui,
+        "quality",
+        "Toutes les qualités",
+        options,
+        selected,
+        |quality| quality.label(),
+    )
 }
 
 fn accordion_header(ui: &mut Ui, title: &str, open: bool, height: f32) -> egui::Response {
@@ -2664,6 +2936,7 @@ fn item_tile(
     texture: Option<&egui::TextureHandle>,
     width: f32,
     year: bool,
+    selected: bool,
 ) -> (egui::Response, egui::Rect) {
     let colors = palette(ui);
     let (rect, response) =
@@ -2673,7 +2946,9 @@ fn item_tile(
     paint.rect_filled(
         rect,
         5.0,
-        if response.hovered() {
+        if selected {
+            colors.selection
+        } else if response.hovered() {
             colors.control
         } else {
             colors.panel
@@ -2784,6 +3059,19 @@ struct PlaylistTargets<'a> {
     can_create: bool,
 }
 
+impl<'a> PlaylistTargets<'a> {
+    fn new(items: &'a [Item], enabled: bool) -> Self {
+        if enabled {
+            Self {
+                items,
+                can_create: true,
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
 fn media_menu(
     ui: &mut Ui,
     playlists: PlaylistTargets<'_>,
@@ -2846,10 +3134,13 @@ struct RowMenu<'a> {
     playlists: PlaylistTargets<'a>,
     queue: bool,
     edit_playlist: bool,
+    batch: bool,
+    batch_can_add: bool,
 }
 
 enum RowOperation {
     Select,
+    Context,
     Play,
     Remove,
     Up,
@@ -2861,17 +3152,6 @@ enum RowOperation {
     AlbumMenu(MediaChoice),
     PlaylistEntry(Option<i8>),
 }
-enum RowAction {
-    None,
-    More,
-    Play(usize),
-    Media(Media, MediaChoice),
-    Edit(Edit),
-    Artist(Track),
-    Album(Track),
-    NotAudio,
-}
-
 fn column_heading(
     ui: &mut Ui,
     width: f32,
@@ -3042,7 +3322,8 @@ impl TrackTable {
     fn row(
         &self,
         ui: &mut Ui,
-        index: usize,
+        row_index: usize,
+        item_index: usize,
         track: &Track,
         metadata: Option<&Item>,
         current: bool,
@@ -3050,16 +3331,16 @@ impl TrackTable {
         menu: RowMenu<'_>,
     ) -> Option<RowOperation> {
         let colors = palette(ui);
-        ui.push_id(("track-row", index), |ui| {
+        ui.push_id(("track-row", item_index), |ui| {
             let (rect, response) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), TRACK_ROW),
                 egui::Sense::click(),
             );
-            let fill = if current || selected {
+            let fill = if selected {
                 colors.selection
             } else if response.hovered() {
                 colors.control
-            } else if index.is_multiple_of(2) {
+            } else if row_index.is_multiple_of(2) {
                 colors.panel
             } else {
                 colors.background
@@ -3072,58 +3353,16 @@ impl TrackTable {
                     &track.title,
                 )
             });
-            let mut action = if response.double_clicked() {
+            let modifiers = ui.input(|input| input.modifiers);
+            let extending = modifiers.shift || modifiers.command || modifiers.ctrl;
+            let mut context = response.clone();
+            let mut action = if response.double_clicked() && !extending {
                 Some(RowOperation::Play)
             } else if response.clicked() {
                 Some(RowOperation::Select)
             } else {
                 None
             };
-            response.context_menu(|ui| {
-                if ui.button("Lire").clicked() {
-                    action = Some(RowOperation::Play);
-                    ui.close();
-                }
-                if let Some(choice) = media_menu(
-                    ui,
-                    menu.playlists,
-                    matches!(track.source, TrackSource::Emby(_)),
-                    !menu.queue,
-                ) {
-                    action = Some(RowOperation::Media(choice));
-                }
-                if menu.queue {
-                    for (label, operation) in [
-                        ("Remonter", RowOperation::Up),
-                        ("Descendre", RowOperation::Down),
-                        ("Retirer de la file", RowOperation::Remove),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Some(operation);
-                            ui.close();
-                        }
-                    }
-                } else if menu.edit_playlist && track.playlist_item_id.is_some() {
-                    ui.separator();
-                    for (label, operation) in [
-                        (
-                            "Remonter dans la playlist",
-                            RowOperation::PlaylistEntry(Some(-1)),
-                        ),
-                        (
-                            "Descendre dans la playlist",
-                            RowOperation::PlaylistEntry(Some(1)),
-                        ),
-                        ("Retirer de la playlist", RowOperation::PlaylistEntry(None)),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Some(operation);
-                            ui.close();
-                        }
-                    }
-                }
-            });
-
             let mut cells = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -3155,9 +3394,17 @@ impl TrackTable {
                     };
                     let link = link_cell(&mut cells, column.width, label, linked);
                     if link.clicked() {
-                        action = Some(menu_action);
+                        action = Some(if extending {
+                            RowOperation::Select
+                        } else {
+                            menu_action
+                        });
                     }
-                    if group && let Some(choice) = media_context_menu(&link, menu.playlists, true) {
+                    if menu.batch {
+                        context |= link;
+                    } else if group
+                        && let Some(choice) = media_context_menu(&link, menu.playlists, true)
+                    {
                         action = Some(if artist {
                             RowOperation::ArtistMenu(choice)
                         } else {
@@ -3167,7 +3414,7 @@ impl TrackTable {
                     continue;
                 }
                 let text = match column.field {
-                    TrackColumn::Position => muted(ui, (index + 1).to_string()),
+                    TrackColumn::Position => muted(ui, (item_index + 1).to_string()),
                     TrackColumn::TrackNumber => muted(
                         ui,
                         format_number(metadata.and_then(|item| item.index_number)),
@@ -3206,6 +3453,81 @@ impl TrackTable {
                     egui::Sense::hover(),
                 );
             }
+            if context.secondary_clicked() {
+                action = Some(RowOperation::Context);
+            }
+            context.context_menu(|ui| {
+                if !menu.batch && ui.button("Lire").clicked() {
+                    action = Some(RowOperation::Play);
+                    ui.close();
+                }
+                if let Some(choice) = media_menu(
+                    ui,
+                    menu.playlists,
+                    matches!(track.source, TrackSource::Emby(_))
+                        || (menu.batch && menu.batch_can_add),
+                    !menu.queue,
+                ) {
+                    action = Some(RowOperation::Media(choice));
+                }
+                if menu.queue {
+                    for (label, operation) in [
+                        ("Remonter", RowOperation::Up),
+                        ("Descendre", RowOperation::Down),
+                        (
+                            if menu.batch {
+                                "Retirer la sélection de la file"
+                            } else {
+                                "Retirer de la file"
+                            },
+                            RowOperation::Remove,
+                        ),
+                    ] {
+                        if (!menu.batch
+                            || matches!(
+                                operation,
+                                RowOperation::Remove | RowOperation::PlaylistEntry(None)
+                            ))
+                            && ui.button(label).clicked()
+                        {
+                            action = Some(operation);
+                            ui.close();
+                        }
+                    }
+                } else if menu.edit_playlist && (menu.batch || track.playlist_item_id.is_some()) {
+                    ui.separator();
+                    for (label, operation) in [
+                        (
+                            "Remonter dans la playlist",
+                            RowOperation::PlaylistEntry(Some(-1)),
+                        ),
+                        (
+                            "Descendre dans la playlist",
+                            RowOperation::PlaylistEntry(Some(1)),
+                        ),
+                        (
+                            if menu.batch {
+                                "Retirer la sélection de la playlist"
+                            } else {
+                                "Retirer de la playlist"
+                            },
+                            RowOperation::PlaylistEntry(None),
+                        ),
+                    ] {
+                        if (!menu.batch
+                            || matches!(
+                                operation,
+                                RowOperation::Remove | RowOperation::PlaylistEntry(None)
+                            ))
+                            && ui.button(label).clicked()
+                        {
+                            action = Some(operation);
+                            ui.close();
+                        }
+                    }
+                }
+            });
+
             action
         })
         .inner
@@ -3235,6 +3557,155 @@ mod tests {
 
     fn theme(ctx: &Context) {
         appearance::apply(ctx, appearance::Palette::RUMBY);
+    }
+
+    #[test]
+    fn selection_uses_display_order_and_tracks_queue_positions_after_playback() {
+        let mut selection = super::super::Selection::default();
+        let order = Some([3, 5, 1, 0].as_slice());
+        selection.click(3, order, egui::Modifiers::NONE);
+        selection.click(1, order, egui::Modifiers::SHIFT);
+        assert_eq!(selection.ordered(order), [3, 5, 1]);
+        selection.click(5, order, egui::Modifiers::CTRL);
+        selection.context(1);
+        assert_eq!(selection.ordered(order), [3, 1]);
+        selection.context(0);
+        assert_eq!(selection.ordered(order), [0]);
+
+        selection.click(2, None, egui::Modifiers::SHIFT);
+        selection.pop_front();
+        assert_eq!(selection.ordered(None), [0, 1]);
+    }
+
+    #[test]
+    fn delete_shortcut_respects_text_input_focus() {
+        let ctx = Context::default();
+        let mut search = String::new();
+        let mut render = |events, focus_text| {
+            let mut remove = false;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let search = ui.text_edit_singleline(&mut search);
+                    if focus_text {
+                        search.request_focus();
+                    } else {
+                        search.surrender_focus();
+                    }
+                    remove = delete_pressed(ui);
+                },
+            );
+            remove
+        };
+        let delete = |pressed| egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(Vec::new(), true);
+        assert!(!render(vec![delete(true)], true));
+        render(vec![delete(false)], false);
+        assert!(render(vec![delete(true)], false));
+    }
+
+    #[test]
+    fn quality_filters_are_directly_selectable_in_one_list() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+            {"Id": "mp3", "Name": "MP3", "Container": "mp3", "Bitrate": 192_000},
+            {"Id": "flac", "Name": "FLAC", "Container": "flac",
+             "MediaStreams": [{"Type": "Audio", "BitDepth": 24, "SampleRate": 96_000}]},
+            {"Id": "wma", "Name": "WMA", "AudioCodec": "wmalossless",
+             "MediaStreams": [{"Type": "Audio", "BitDepth": 16, "SampleRate": 44_100}]},
+            {"Id": "other", "Name": "Other", "Container": "dsf"}
+        ]))
+        .unwrap();
+        let options = QualityFilter::options(&items);
+        let render = |selected, events| {
+            let mut choice = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(200.0, 560.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    choice = quality_list(ui, &options, selected);
+                },
+            );
+            (output, choice)
+        };
+        let (output, _) = render(None, vec![]);
+        let rows: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                egui::Shape::Text(text) => {
+                    assert!(
+                        text.pos.x + text.galley.size().x <= entry.clip_rect.right(),
+                        "{} dépasse la largeur de la colonne ({} > {})",
+                        text.galley.text(),
+                        text.pos.x + text.galley.size().x,
+                        entry.clip_rect.right(),
+                    );
+                    Some((text.galley.text(), text.pos))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            [
+                "Toutes les qualités",
+                "MP3",
+                "MP3 · Moyen · 140–260 kb/s",
+                "FLAC",
+                "FLAC 96 kHz",
+                "FLAC 24 bits",
+                "FLAC 24 bits · 96 kHz",
+                "WMA Lossless",
+                "WMA Lossless 44,1 kHz",
+                "WMA Lossless 16 bits",
+                "WMA Lossless 16 bits · 44,1 kHz",
+                "Autres formats",
+            ]
+        );
+        for (_, position) in &rows[1..] {
+            assert_eq!(position.x, rows[1].1.x);
+        }
+        assert!(rows.windows(2).all(|pair| pair[0].1.y < pair[1].1.y));
+
+        let click_row = |selected, row: usize| {
+            let point = rows[row].1 + egui::vec2(10.0, 5.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(
+                selected,
+                vec![egui::Event::PointerMoved(point), button(true)],
+            );
+            render(selected, vec![button(false)]).1
+        };
+        let row = rows
+            .iter()
+            .position(|row| row.0 == "FLAC 24 bits · 96 kHz")
+            .unwrap();
+        let combined_flac = &options[row - 1];
+        assert!(click_row(None, row) == Some(Some(*combined_flac)));
+        assert!(click_row(Some(combined_flac), 0) == Some(None));
     }
 
     #[test]
@@ -3300,6 +3771,24 @@ mod tests {
                 .expect("durée totale affichée");
             assert!((total.pos.x + total.galley.size().x - right).abs() <= 1.0);
             assert!((total.pos.y + total.galley.size().y / 2.0 - slider.center().y).abs() <= 1.0);
+            let heights: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == appearance::Palette::RUMBY.waveform =>
+                    {
+                        assert!(points.iter().all(|&point| item.clip_rect.contains(point)));
+                        Some(points[1].y - points[0].y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let full_height = slider.height() + 13.0;
+            assert_eq!(heights.len(), 3);
+            for (height, ratio) in heights.into_iter().zip([0.5, 1.0, 0.75]) {
+                assert!((height - full_height * ratio).abs() < 0.01);
+            }
             assert!(output.shapes.iter().any(|item| matches!(
                 &item.shape,
                 egui::Shape::LineSegment { points, .. }
@@ -3671,7 +4160,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let (response, art) = item_tile(ui, &item, Some(&cover), 165.0, true);
+                    let (response, art) = item_tile(ui, &item, Some(&cover), 165.0, true, false);
                     geometry = (response.rect, art);
                     action = tile_click(&response, art, true);
                 },
@@ -3798,6 +4287,50 @@ mod tests {
     }
 
     #[test]
+    fn sorted_playlist_rows_alternate_backgrounds_in_display_order() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let track = Track::from(&Item {
+            name: "Titre".into(),
+            ..Default::default()
+        });
+        let colors = appearance::Palette::RUMBY;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(640.0);
+            let table = TrackTable::new(ui, TableLayouts::default().get(ColumnContext::Playlist));
+            for (row_index, item_index) in [2, 0, 3, 1].into_iter().enumerate() {
+                table.row(
+                    ui,
+                    row_index,
+                    item_index,
+                    &track,
+                    None,
+                    false,
+                    false,
+                    RowMenu::default(),
+                );
+            }
+        });
+        let fills: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|entry| match &entry.shape {
+                egui::Shape::Rect(rect) if rect.rect.height() == TRACK_ROW => Some(rect.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fills,
+            [
+                colors.panel,
+                colors.background,
+                colors.panel,
+                colors.background,
+            ]
+        );
+    }
+
+    #[test]
     fn fast_playlist_scrolling_has_no_red_debug_outlines() {
         let ctx = Context::default();
         theme(&ctx);
@@ -3817,7 +4350,7 @@ mod tests {
                     .vertical_scroll_offset(offset)
                     .show_rows(ui, TRACK_ROW, 500, |ui, rows| {
                         for row in rows {
-                            table.row(ui, row, &track, None, false, false, RowMenu::default());
+                            table.row(ui, row, row, &track, None, false, false, RowMenu::default());
                         }
                     });
             });
@@ -3918,7 +4451,7 @@ mod tests {
                     let table =
                         TrackTable::new(ui, TableLayouts::default().get(ColumnContext::Library));
                     blank = ui.next_widget_position() + egui::vec2(3.0, TRACK_ROW / 2.0);
-                    action = table.row(ui, 4, &track, None, false, false, RowMenu::default());
+                    action = table.row(ui, 4, 4, &track, None, false, false, RowMenu::default());
                 },
             );
             (blank, action)
@@ -3968,12 +4501,13 @@ mod tests {
             album_id: Some("album".into()),
             ..Default::default()
         });
-        let render = |events| {
+        let render = |events, modifiers| {
             let mut links = [egui::Pos2::ZERO; 2];
             let mut action = None;
             let _ = ctx.run_ui(
                 egui::RawInput {
                     events,
+                    modifiers,
                     ..Default::default()
                 },
                 |ui| {
@@ -3988,25 +4522,34 @@ mod tests {
                         artist + table.columns[1].width + HANDLE_WIDTH + 2.0 * spacing + 12.0,
                         start.y + 15.0,
                     );
-                    action = table.row(ui, 0, &track, None, false, false, RowMenu::default());
+                    action = table.row(ui, 0, 0, &track, None, false, false, RowMenu::default());
                 },
             );
             (links, action)
         };
-        let (links, _) = render(Vec::new());
+        let (links, _) = render(Vec::new(), egui::Modifiers::NONE);
         for (expected, point) in links.into_iter().enumerate() {
-            let press = |pressed| egui::Event::PointerButton {
+            let press = |pressed, modifiers| egui::Event::PointerButton {
                 pos: point,
                 button: egui::PointerButton::Primary,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
             };
-            let _ = render(vec![egui::Event::PointerMoved(point), press(true)]);
-            let (_, action) = render(vec![press(false)]);
+            let click = |modifiers| {
+                let _ = render(
+                    vec![egui::Event::PointerMoved(point), press(true, modifiers)],
+                    modifiers,
+                );
+                render(vec![press(false, modifiers)], modifiers).1
+            };
+            let action = click(egui::Modifiers::NONE);
             assert!(matches!(
                 (expected, action),
                 (0, Some(RowOperation::Artist)) | (1, Some(RowOperation::Album))
             ));
+            for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT] {
+                assert!(matches!(click(modifiers), Some(RowOperation::Select)));
+            }
         }
     }
 

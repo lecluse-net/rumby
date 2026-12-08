@@ -2,6 +2,8 @@
 
 Rumby lit les flux audio originaux d’Emby et les fichiers locaux dans les formats décodés par le FFmpeg installé. Il détecte le format avec FFprobe, décode avec FFmpeg et transmet le PCM à la sortie audio choisie. Les originaux Emby prennent en charge les accès HTTP par plages, notamment pour les fichiers M4A dont l’index est en fin de fichier.
 
+Sur un réseau lent, la lecture Emby peut mettre plus de temps à démarrer ou marquer une pause le temps de recevoir la suite. Après une coupure temporaire, Rumby tente de reprendre le flux à l’octet suivant sans changer de morceau.
+
 ## Installer Rumby
 
 - **Windows 10 ou 11 x64** — ouvre `Rumby-0.1.3-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.

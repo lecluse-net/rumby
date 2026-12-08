@@ -1,10 +1,14 @@
 #[cfg(all(feature = "desktop", not(windows)))]
 use std::io::Write;
 #[cfg(not(windows))]
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 #[cfg(not(windows))]
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
 #[cfg(not(windows))]
 use std::thread;
 #[cfg(not(windows))]
@@ -298,6 +302,22 @@ pub(crate) fn keep_output_open(rate: u32, target: Option<&str>) -> Result<Proces
 }
 
 #[cfg(not(windows))]
+struct PcmRead<R> {
+    decoded: R,
+    read_activity: Arc<AtomicUsize>,
+}
+
+#[cfg(not(windows))]
+impl<R: Read> Read for PcmRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_activity.fetch_add(1, Ordering::Relaxed);
+        let result = self.decoded.read(buf);
+        self.read_activity.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+}
+
+#[cfg(not(windows))]
 pub fn play(
     input: &MediaInput,
     source: &AudioFormat,
@@ -310,7 +330,11 @@ pub fn play(
             .stdin(Stdio::piped())
             .stderr(Stdio::piped()),
     )?;
-    let mut decoded = decoder.0.stdout.take().unwrap();
+    let read_activity = Arc::new(AtomicUsize::new(0));
+    let mut decoded = PcmRead {
+        decoded: decoder.0.stdout.take().unwrap(),
+        read_activity: read_activity.clone(),
+    };
     let mut sink = player.0.stdin.take().unwrap();
     let metering = options.meter;
     let channels = source.channels;
@@ -329,7 +353,12 @@ pub fn play(
                 io::copy(&mut decoded, &mut sink)
             }
         })?;
-    wait_pipewire(&mut player, output.rate, options)?;
+    wait_pipewire(
+        &mut player,
+        output.rate,
+        options,
+        input.is_remote().then_some(read_activity.as_ref()),
+    )?;
     decoder.wait("du décodage audio")?;
     let bytes = transfer
         .join()
@@ -357,7 +386,12 @@ fn check_decoded_duration(decoded: f64, remaining: f64) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn wait_pipewire(player: &mut Process, requested_rate: u32, options: &Options) -> Result<()> {
+fn wait_pipewire(
+    player: &mut Process,
+    requested_rate: u32,
+    options: &Options,
+    remote_reads: Option<&AtomicUsize>,
+) -> Result<()> {
     let (send, receive) = mpsc::channel();
     let diagnostics = player.0.stderr.take().unwrap();
     let verbose = options.verbose;
@@ -380,6 +414,7 @@ fn wait_pipewire(player: &mut Process, requested_rate: u32, options: &Options) -
     let mut graph_rate = None;
     let mut drained = false;
     loop {
+        let activity_before = remote_reads.map(|activity| activity.load(Ordering::Relaxed));
         match receive.recv_timeout(PIPEWIRE_IDLE_TIMEOUT) {
             Ok(line) if line == "stream drained" => drained = true,
             Ok(line) => {
@@ -406,6 +441,13 @@ fn wait_pipewire(player: &mut Process, requested_rate: u32, options: &Options) -
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            // An odd counter means a decoder read is blocked. A changed counter covers
+            // an input stall that ended just before the audio timeout fired.
+            Err(mpsc::RecvTimeoutError::Timeout)
+                if remote_reads.is_some_and(|activity| {
+                    let current = activity.load(Ordering::Relaxed);
+                    current % 2 != 0 || Some(current) != activity_before
+                }) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 return Err("Le flux PipeWire n’avance plus. Vérifier la sortie sélectionnée et les fréquences autorisées. Pour une écoute partagée, essayer --shared.".into());
             }

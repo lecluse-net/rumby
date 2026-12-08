@@ -61,7 +61,7 @@ struct NowPlaying {
 }
 
 impl MediaKeys {
-    pub fn start(send: Sender<Message>, ctx: Context) -> Option<Self> {
+    pub fn start(send: Sender<Message>) -> Option<Self> {
         let (updates, receiver) = watch::channel(Snapshot::default());
         let start = thread::Builder::new()
             .name("rumby-mpris".into())
@@ -71,7 +71,7 @@ impl MediaKeys {
                     .enable_time()
                     .build()
                     .map_err(|err| err.into())
-                    .and_then(|runtime| runtime.block_on(run(send, ctx, receiver)));
+                    .and_then(|runtime| runtime.block_on(run(send, receiver)));
                 if let Err(err) = result {
                     eprintln!("Touches multimédia Rumby · {err}");
                 }
@@ -131,20 +131,14 @@ fn playback_time(seconds: f64) -> Time {
     Time::from_micros((seconds * 1_000_000.0) as i64)
 }
 
-async fn run(
-    send: Sender<Message>,
-    ctx: Context,
-    updates: watch::Receiver<Snapshot>,
-) -> Result<()> {
+async fn run(send: Sender<Message>, updates: watch::Receiver<Snapshot>) -> Result<()> {
     let player = Player::builder("rumby")
         .identity("Rumby")
         .can_control(true)
         .build()
         .await?;
     let post = move |action| {
-        if send.send(Message::MediaKey(action)).is_ok() {
-            ctx.request_repaint();
-        }
+        let _ = send.send(Message::MediaKey(action));
     };
     let command = |action| {
         let post = post.clone();

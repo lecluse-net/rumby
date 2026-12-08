@@ -4,15 +4,16 @@ use std::io::{BufRead, BufReader, Read};
 #[cfg(not(windows))]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Instant;
 
-use eframe::egui::Context;
+use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 
+use super::Message;
 use super::library::{Server, Track, TrackSource};
-use super::meters::VuMeters;
+use super::meters::{MeterFeed, VuMeters};
 use crate::Result;
 #[cfg(windows)]
 use crate::audio::windows::Backend;
@@ -75,8 +76,8 @@ pub struct Technical {
     pub container: String,
 }
 
-#[derive(Default)]
 pub struct Playback {
+    ctx: Context,
     active: Option<Active>,
     #[cfg(not(windows))]
     clock_hold: Option<ClockHold>,
@@ -122,7 +123,7 @@ struct Active {
     target: String,
     #[cfg(windows)]
     _job: Job,
-    events: Receiver<Event>,
+    events: Receiver<(Event, Instant)>,
     diagnostic: Option<String>,
     status: Option<ExitStatus>,
 }
@@ -133,13 +134,28 @@ enum Event {
 }
 
 impl Playback {
+    pub fn new(ctx: &Context) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            active: None,
+            #[cfg(not(windows))]
+            clock_hold: None,
+            duration: 0.0,
+            technical: None,
+            paused: false,
+            meters: VuMeters::default(),
+            offset: 0.0,
+            clock: None,
+        }
+    }
+
     pub fn start(
         &mut self,
         track: &Track,
         server: Option<&Server>,
         settings: &Settings,
         position: f64,
-        ctx: &Context,
+        wake: &Sender<Message>,
     ) -> Result<()> {
         self.stop_child();
         self.paused = false;
@@ -218,8 +234,15 @@ impl Playback {
             diagnostic: None,
             status: None,
         });
-        read_events(stdout, send.clone(), ctx.clone(), Event::Stdout)?;
-        read_events(stderr, send, ctx.clone(), Event::Stderr)?;
+        read_events(
+            stdout,
+            send.clone(),
+            wake.clone(),
+            Event::Stdout,
+            Some((self.meters.start(), self.ctx.clone())),
+        )?;
+        read_events(stderr, send, wake.clone(), Event::Stderr, None)?;
+        let _ = wake.send(Message::PlaybackChanged);
         Ok(())
     }
 
@@ -227,11 +250,12 @@ impl Playback {
         let active = self.active.as_mut()?;
         let disconnected = loop {
             match active.events.try_recv() {
-                Ok(Event::Stdout(line)) => {
+                Ok((Event::Stdout(line), received_at)) => {
                     let words: Vec<_> = line.split_whitespace().collect();
                     match words.as_slice() {
                         ["@source", _, _, _, _, duration] => {
                             if let Ok(duration) = duration.parse::<f64>()
+                                && duration.is_finite()
                                 && duration > 0.0
                             {
                                 self.duration = duration;
@@ -277,26 +301,18 @@ impl Playback {
                         ["@clock", rate, ticks] => {
                             if let (Ok(rate), Ok(ticks)) =
                                 (rate.parse::<u32>(), ticks.parse::<u64>())
+                                && rate > 0
                             {
                                 self.clock = Some((
                                     self.offset + ticks as f64 / f64::from(rate),
-                                    Instant::now(),
+                                    received_at,
                                 ));
-                            }
-                        }
-                        ["@levels", left, right] => {
-                            if let (Ok(left), Ok(right)) =
-                                (left.parse::<f32>(), right.parse::<f32>())
-                                && left.is_finite()
-                                && right.is_finite()
-                            {
-                                self.meters.report([left, right]);
                             }
                         }
                         _ => {}
                     }
                 }
-                Ok(Event::Stderr(line)) => {
+                Ok((Event::Stderr(line), _)) => {
                     let line = line.trim();
                     if !line.is_empty() {
                         let diagnostic = active.diagnostic.get_or_insert_with(String::new);
@@ -399,21 +415,84 @@ impl Drop for Playback {
 
 fn read_events(
     input: impl Read + Send + 'static,
-    send: mpsc::Sender<Event>,
-    ctx: Context,
+    send: Sender<(Event, Instant)>,
+    wake: Sender<Message>,
     event: fn(String) -> Event,
+    meter: Option<(MeterFeed, Context)>,
 ) -> std::io::Result<()> {
     thread::Builder::new().spawn(move || {
         for line in BufReader::new(input).lines().map_while(|line| line.ok()) {
-            if send.send(event(line)).is_err() {
-                break;
+            if let Some((feed, ctx)) = &meter
+                && let Some(levels) = line.strip_prefix("@levels ")
+            {
+                if let Some((left, right)) = levels.split_once(' ')
+                    && let (Ok(left), Ok(right)) = (left.parse::<f32>(), right.parse::<f32>())
+                    && left.is_finite()
+                    && right.is_finite()
+                    && feed.report([left, right], Instant::now())
+                {
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                }
+                continue;
             }
-            ctx.request_repaint();
+            let output_ready = line.starts_with("@output ");
+            if send.send((event(line), Instant::now())).is_err() {
+                return;
+            }
+            if output_ready {
+                let _ = wake.send(Message::PlaybackChanged);
+            }
         }
         drop(send);
-        ctx.request_repaint();
+        let _ = wake.send(Message::PlaybackChanged);
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Cursor, time::Duration};
+
+    #[test]
+    fn level_events_wake_the_window_and_reach_it_without_polling_playback() {
+        let ctx = Context::default();
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let (repaint, repaints) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = repaint.send(info);
+        });
+        let mut meters = VuMeters::default();
+        let feed = meters.start();
+        let (send, events) = mpsc::channel();
+        let (wake, messages) = mpsc::channel();
+        read_events(
+            Cursor::new(b"@levels -8 -24\n@levels NaN 0\n@clock 48000 960\n"),
+            send,
+            wake,
+            Event::Stdout,
+            Some((feed, ctx.clone())),
+        )
+        .unwrap();
+
+        let repaint = repaints.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(repaint.viewport_id, ViewportId::ROOT);
+        assert_eq!(repaint.delay, Duration::ZERO);
+        let (event, _) = events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(event, Event::Stdout(line) if line == "@clock 48000 960"));
+        assert!(matches!(
+            messages.recv_timeout(Duration::from_secs(2)),
+            Ok(Message::PlaybackChanged)
+        ));
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Disconnected)));
+        assert!(matches!(
+            messages.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        let _ = ctx.run_ui(Default::default(), |ui| meters.show(ui));
+        assert_eq!(meters.levels(), [0.8, 0.4]);
+    }
 }
 
 #[cfg(not(windows))]

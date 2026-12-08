@@ -40,6 +40,7 @@ impl Catalog {
             search: String::new(),
             genre: None,
             year: None,
+            quality: None,
         };
         if let Some(folders) = folders {
             let mut seen = HashSet::new();
@@ -216,6 +217,7 @@ impl Catalog {
                 search,
                 genre,
                 year,
+                quality,
             } => {
                 let name = artist.as_deref().and_then(|id| self.artist_name(id));
                 let search = search.to_lowercase();
@@ -239,6 +241,7 @@ impl Catalog {
                             in_album
                                 && in_genre
                                 && year.is_none_or(|year| item.year() == Some(year))
+                                && quality.is_none_or(|quality| quality.matches(item))
                                 && by_selected_artist
                                 && (search.is_empty()
                                     || item.name.to_lowercase().contains(&search)
@@ -514,6 +517,13 @@ fn all_in_folder(
                 .into(),
         );
     }
+    if let Query::Tracks {
+        quality: Some(quality),
+        ..
+    } = query
+    {
+        items.retain(|item| quality.matches(item));
+    }
     Ok(items)
 }
 
@@ -777,6 +787,94 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+    use crate::desktop::filters::{AudioFormat, BitrateBand, QualityCriteria, QualityFilter};
+    use crate::desktop::{ListingPage, Slot};
+
+    #[test]
+    fn quality_filter_reads_past_nonmatching_pages_and_composes_with_catalog_filters() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tracks = serde_json::json!([
+            {"Id":"1", "Name":"Un titre", "Container":"ogg", "Bitrate":192000},
+            {"Id":"2", "Name":"Un titre", "Container":"mp3", "Bitrate":256000, "Genres":["Jazz"], "ProductionYear":2001}
+        ]);
+        let fixture_tracks = tracks.clone();
+        let fixture = thread::spawn(move || {
+            for start in [0, 1] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let request = BufReader::new(&stream).lines().next().unwrap().unwrap();
+                assert!(request.starts_with("GET /Items?"));
+                assert!(request.contains(&format!("StartIndex={start}&Limit=500")));
+                assert!(request.contains("Genres=Jazz"));
+                assert!(request.contains("Container%2CAudioCodec%2CBitrate%2CMediaStreams%2CSize"));
+                let reply = serde_json::json!({
+                    "Items": [fixture_tracks[start]], "TotalRecordCount": 2
+                })
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        let server = Server::from_settings(&format!("http://{addr}"), "test-token", "").unwrap();
+        let query = Query::Tracks {
+            artist: None,
+            album: None,
+            search: "titre".into(),
+            genre: Some("Jazz".into()),
+            year: Some(2001),
+            quality: Some(QualityFilter {
+                format: AudioFormat::Mp3,
+                criteria: QualityCriteria::Bitrate(BitrateBand::Medium),
+            }),
+        };
+        let live = all(&server, query.clone(), &AtomicBool::new(false), |_, _| {}).unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "2");
+        fixture.join().unwrap();
+
+        let catalog = Catalog {
+            tracks: serde_json::from_value(tracks).unwrap(),
+            ..Default::default()
+        };
+        let mut unfiltered = query.clone();
+        let Query::Tracks { quality, .. } = &mut unfiltered else {
+            unreachable!();
+        };
+        let selected = quality.take();
+        let narrow = ListingPage::new(Slot::Tracks, catalog.view(unfiltered.clone()), selected);
+        assert_eq!(narrow.qualities.len(), 2);
+        assert!(
+            narrow
+                .qualities
+                .iter()
+                .all(|quality| quality.format == AudioFormat::Mp3)
+        );
+
+        let Query::Tracks { genre, year, .. } = &mut unfiltered else {
+            unreachable!();
+        };
+        *genre = None;
+        *year = None;
+        let broad = ListingPage::new(Slot::Tracks, catalog.view(unfiltered), selected);
+        assert_eq!(broad.page.items, live);
+        assert!(
+            broad
+                .qualities
+                .iter()
+                .any(|quality| quality.format == AudioFormat::Ogg)
+        );
+
+        let page = catalog.view(query);
+        assert_eq!(page.total_record_count, Some(1));
+        assert_eq!(page.items, live);
+    }
 
     #[test]
     fn playlist_pagination_keeps_order_and_duplicate_tracks() {
@@ -858,6 +956,7 @@ mod tests {
                 search: "corrigé".into(),
                 genre: None,
                 year: None,
+                quality: None,
             });
             assert_eq!(found.items.len(), 1);
             assert_eq!(found.items[0].id, "42");

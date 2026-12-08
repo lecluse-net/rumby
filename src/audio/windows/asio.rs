@@ -339,6 +339,7 @@ struct Output {
 #[derive(Default)]
 struct Progress {
     played: AtomicU64,
+    callbacks: AtomicU64,
     finished: AtomicBool,
     changed: AtomicBool,
 }
@@ -388,6 +389,7 @@ extern "C" fn buffer_switch(index: i32, _: i32) {
         }
         state.played += got as u64;
         state.progress.played.store(state.played, Ordering::Release);
+        state.progress.callbacks.fetch_add(1, Ordering::Relaxed);
         state.samples = match state.receiver.try_recv() {
             Ok(samples) => samples,
             Err(mpsc::TryRecvError::Empty) => Vec::new(),
@@ -577,7 +579,7 @@ pub(super) fn play(
     check((api.start)(driver.0), "démarrage impossible")?;
     stream.started = true;
     let mut last_update = Instant::now();
-    let mut previous = 0;
+    let mut previous_callback = 0;
     let mut next_clock = last_update;
     while !progress.finished.load(Ordering::Acquire) {
         let mut message = MSG::default();
@@ -591,16 +593,20 @@ pub(super) fn play(
             return Err("Le pilote ASIO a changé de fréquence ou demandé une réinitialisation. Relance le morceau.".into());
         }
         let now = Instant::now();
-        let played = progress.played.load(Ordering::Acquire);
-        if previous != played {
+        // A live driver can keep rendering silence while the decoder waits for Emby.
+        let callbacks = progress.callbacks.load(Ordering::Relaxed);
+        if previous_callback != callbacks {
             last_update = now;
-            previous = played;
+            previous_callback = callbacks;
         }
         if options.events && now >= next_clock {
             println!(
                 "@clock {} {}",
                 output.rate,
-                played.saturating_sub(latency as u64)
+                progress
+                    .played
+                    .load(Ordering::Acquire)
+                    .saturating_sub(latency as u64)
             );
             next_clock = now + Duration::from_millis(40);
         }

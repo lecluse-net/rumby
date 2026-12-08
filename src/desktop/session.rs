@@ -7,7 +7,7 @@ use super::preferences::{config_file, load_json, save_json};
 use super::{RepeatMode, random_index};
 use crate::{Result, source::valid_item_id};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct ListeningSession {
     pub emby_account: Option<String>,
@@ -21,7 +21,7 @@ pub(super) struct ListeningSession {
     pub position: f64,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Program {
     tracks: Vec<Track>,
@@ -184,14 +184,21 @@ mod tests {
             ..Default::default()
         };
         let saved = serde_json::to_vec(&session).unwrap();
-        let restored: ListeningSession = serde_json::from_slice(&saved).unwrap();
-        assert!(restored.current.unwrap().source == TrackSource::File(file));
+        let mut restored: ListeningSession = serde_json::from_slice(&saved).unwrap();
+        assert!(restored.current.as_ref().unwrap().source == TrackSource::File(file.clone()));
         assert_eq!(restored.position, 13.5);
         assert_eq!(restored.queue.len(), 2);
         assert_eq!(
             restored.queue[0].playlist_item_id.as_deref(),
             Some("entry2")
         );
+
+        restored.queue.clear();
+        let saved = serde_json::to_vec(&restored).unwrap();
+        let cleared: ListeningSession = serde_json::from_slice(&saved).unwrap();
+        assert!(cleared.queue.is_empty());
+        assert!(cleared.current.unwrap().source == TrackSource::File(file));
+        assert_eq!(cleared.position, 13.5);
     }
 
     #[test]

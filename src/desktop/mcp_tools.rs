@@ -343,6 +343,7 @@ impl Library {
                         search: lowered,
                         genre: request.genre,
                         year: request.year,
+                        quality: None,
                     },
                     String::new(),
                 ),
@@ -488,6 +489,7 @@ impl Library {
                 search: String::new(),
                 genre: None,
                 year: None,
+                quality: None,
             },
         };
         let tracks = self
@@ -754,11 +756,12 @@ impl Desktop {
                         self.artist = None;
                         self.album = None;
                         self.artist_tracks = false;
-                        self.selected = None;
+                        self.selection.clear();
                         self.search = show.query.unwrap_or_default().trim().to_owned();
                         self.search_input = self.search.clone();
                         self.genre = show.genre;
                         self.year = show.year;
+                        self.quality = None;
                         self.load(Slot::Albums, true, ctx);
                         self.load(Slot::Tracks, true, ctx);
                     }
@@ -799,12 +802,14 @@ impl Desktop {
             Kind::Artist => {
                 self.genre = None;
                 self.year = None;
+                self.quality = None;
                 self.select_artist(Some(item), ctx);
                 self.artist_tracks = artist_tracks;
             }
             Kind::Album => {
                 self.genre = None;
                 self.year = None;
+                self.quality = None;
                 self.artist = None;
                 self.load(Slot::Albums, true, ctx);
                 self.select_album(Some(item), ctx);
@@ -837,14 +842,11 @@ impl Desktop {
                     return Err("Aucun titre en cours.".into());
                 }
                 let duration = self.playback.duration;
-                self.seek(
-                    if duration > 0.0 {
-                        seconds.min(duration)
-                    } else {
-                        seconds
-                    },
-                    ctx,
-                );
+                self.seek(if duration > 0.0 {
+                    seconds.min(duration)
+                } else {
+                    seconds
+                });
             }
             PlayerAction::Shuffle => self.set_shuffle(required(control.enabled, "enabled")?),
             PlayerAction::Repeat => self.set_repeat(required(control.mode, "mode")?),
@@ -864,10 +866,9 @@ impl Desktop {
                 if let Some(target) = target {
                     self.queue.insert(target, track);
                 }
+                self.clear_queue_selection();
             }
-            PlayerAction::Clear => {
-                self.queue.clear();
-            }
+            PlayerAction::Clear => self.clear_queue()?,
         }
         Ok(())
     }

@@ -13,12 +13,20 @@ pub(super) enum Media {
     Artist(String),
     Album(String),
     Playlist(String),
+    Many(Vec<Self>),
 }
 
 impl Media {
     fn tracks(self, catalog: Option<&Catalog>) -> Result<Vec<Track>> {
         let (artist, album) = match self {
             Self::Track(track) => return Ok(vec![*track]),
+            Self::Many(items) => {
+                let mut tracks = Vec::new();
+                for item in items {
+                    tracks.extend(item.tracks(catalog)?);
+                }
+                return Ok(tracks);
+            }
             Self::Artist(id) => (Some(id), None),
             Self::Album(id) => (None, Some(id)),
             Self::Playlist(id) => {
@@ -34,6 +42,7 @@ impl Media {
                 search: String::new(),
                 genre: None,
                 year: None,
+                quality: None,
             },
         )))
     }
@@ -99,7 +108,7 @@ pub(super) enum Edit {
     },
     Remove {
         id: String,
-        entry: String,
+        entries: Vec<String>,
     },
     Move {
         id: String,
@@ -158,12 +167,14 @@ impl Edit {
         match self {
             Self::Rename { name, .. } => server.rename_playlist(id, playlist_name(name)?)?,
             Self::Delete(_) => server.delete_playlist(id)?,
-            Self::Remove { entry, .. } => {
+            Self::Remove { entries, .. } => {
                 editable(server, id)?;
-                if !valid_item_id(entry) {
+                if entries.iter().any(|entry| !valid_item_id(entry)) {
                     return Err("Identifiant d’entrée de playlist invalide.".into());
                 }
-                server.playlist_write("DELETE", Some(id), &[("EntryIds", entry)])?;
+                for batch in entries.chunks(50) {
+                    server.playlist_write("DELETE", Some(id), &[("EntryIds", &batch.join(","))])?;
+                }
             }
             Self::Append { tracks, .. } => {
                 editable(server, id)?;
@@ -220,17 +231,6 @@ fn editable(server: &Server, id: &str) -> Result<()> {
 
 impl Desktop {
     pub(super) fn apply_media_action(&mut self, media: Media, action: Action, ctx: &Context) {
-        if let Media::Track(track) = &media
-            && let TrackSource::Emby(id) = &track.source
-            && self.active_folders().is_some()
-            && self
-                .catalog
-                .as_ref()
-                .is_none_or(|catalog| catalog.track(id).is_none())
-        {
-            self.error = Some("Ce titre est absent des dossiers synchronisés.".into());
-            return;
-        }
         let live_entries = match &media {
             Media::Playlist(id) if self.playlist_edits.contains_key(id) => self
                 .playlist
@@ -252,6 +252,16 @@ impl Desktop {
                 return;
             }
         };
+        if self.active_folders().is_some() {
+            let ids = self.catalog.as_ref().map(|catalog| catalog.track_ids());
+            if tracks.iter().any(|track| {
+                matches!(&track.source, TrackSource::Emby(id)
+                    if ids.as_ref().is_none_or(|ids| !ids.contains(id.as_str())))
+            }) {
+                self.error = Some("Un titre est absent des dossiers synchronisés.".into());
+                return;
+            }
+        }
         if matches!(action, Action::Enqueue) {
             self.queue.extend(tracks);
             return;
@@ -325,7 +335,7 @@ impl Desktop {
         {
             self.playlist = None;
             self.pending_playlist = None;
-            self.selected = None;
+            self.selection.clear();
         }
         if was_created
             && completed.result.is_ok()
@@ -406,6 +416,8 @@ mod tests {
                     json!({"ItemAddedCount":1}),
                 ),
                 ("GET", "/Users/test/Items/list1", playlist.clone()),
+                ("DELETE", "/Playlists/list1/Items", Value::Null),
+                ("GET", "/Users/test/Items/list1", playlist.clone()),
                 ("POST", "/Items/list1", Value::Null),
                 (
                     "GET",
@@ -454,6 +466,10 @@ mod tests {
                 if verb == "POST" && path == "/Playlists/list1/Items" {
                     assert_eq!(params["Ids"], "track2");
                 }
+                if verb == "DELETE" && path == "/Playlists/list1/Items" {
+                    assert_eq!(params["EntryIds"], "entry1,entry3");
+                    assert!(!params.contains_key("Ids"));
+                }
                 if verb == "POST" && path == "/Items/list1" {
                     let updated: Value = serde_json::from_slice(&body).unwrap();
                     assert_eq!(updated["Name"], "Après \"midi\" & jazz");
@@ -488,6 +504,15 @@ mod tests {
             Edit::Append {
                 id: "list1".into(),
                 tracks: vec!["track1".into(), "track2".into(), "track2".into()],
+            }
+            .run(&server)
+            .unwrap(),
+            "list1"
+        );
+        assert_eq!(
+            Edit::Remove {
+                id: "list1".into(),
+                entries: vec!["entry1".into(), "entry3".into()]
             }
             .run(&server)
             .unwrap(),

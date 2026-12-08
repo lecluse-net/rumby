@@ -65,7 +65,7 @@ pub struct MediaKeys {
 }
 
 impl MediaKeys {
-    pub fn start(send: Sender<Message>, ctx: Context, native_window: isize) -> Option<Self> {
+    pub fn start(send: Sender<Message>, native_window: isize) -> Option<Self> {
         let result = (|| -> windows::core::Result<Self> {
             let apartment = Apartment::initialize()?;
             let interop =
@@ -85,9 +85,7 @@ impl MediaKeys {
                         Button::Previous => Action::Previous,
                         _ => return Ok(()),
                     };
-                    if send.send(Message::MediaKey(action)).is_ok() {
-                        ctx.request_repaint();
-                    }
+                    let _ = send.send(Message::MediaKey(action));
                 }
                 Ok(())
             }))?;

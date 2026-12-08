@@ -9,6 +9,7 @@ use crate::Result;
 use crate::source::{Emby, EmbyHttpError, Source, valid_item_id};
 
 use super::catalog::{Cache, cover_bytes};
+use super::filters::QualityFilter;
 
 pub const PAGE_SIZE: usize = 100;
 
@@ -52,6 +53,16 @@ pub struct Item {
     pub premiere_date: Option<String>,
     pub genres: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) audio_codec: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) bitrate: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) media_streams: Option<Vec<MediaStream>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_manage_access: Option<bool>,
@@ -71,6 +82,25 @@ pub struct ArtistItem {
 #[serde(rename_all = "PascalCase")]
 pub struct ImageTags {
     pub primary: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct MediaStream {
+    #[serde(rename = "Type")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codec: Option<String>,
+    #[serde(
+        rename = "BitRate",
+        alias = "Bitrate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    bitrate: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bit_depth: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sample_rate: Option<i32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -115,6 +145,46 @@ impl Item {
         self.media_type
             .as_deref()
             .is_none_or(|media| media.eq_ignore_ascii_case("Audio"))
+    }
+
+    fn audio_stream(&self) -> Option<&MediaStream> {
+        self.media_streams.iter().flatten().find(|stream| {
+            stream
+                .kind
+                .as_deref()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("Audio"))
+        })
+    }
+
+    pub fn audio_codec(&self) -> Option<&str> {
+        self.audio_stream()
+            .and_then(|stream| stream.codec.as_deref())
+            .filter(|codec| !codec.trim().is_empty())
+            .or(self.audio_codec.as_deref())
+    }
+
+    pub fn audio_bitrate(&self) -> Option<u64> {
+        self.audio_stream()
+            .and_then(|stream| stream.bitrate)
+            .filter(|&value| value > 0)
+            .or_else(|| self.bitrate.filter(|&value| value > 0))
+            .map(|value| value as u64)
+            .or_else(|| {
+                let size = self.size.filter(|&size| size > 0)? as u128;
+                let ticks = self.run_time_ticks.filter(|&ticks| ticks > 0)?;
+                u64::try_from(size * 8 * 10_000_000 / u128::from(ticks))
+                    .ok()
+                    .filter(|&value| value > 0)
+            })
+    }
+
+    pub fn audio_resolution(&self) -> (Option<u32>, Option<u32>) {
+        let Some(stream) = self.audio_stream() else {
+            return (None, None);
+        };
+        let positive =
+            |value: Option<i32>| value.filter(|&value| value > 0).map(|value| value as u32);
+        (positive(stream.bit_depth), positive(stream.sample_rate))
     }
 
     pub fn is_managed_playlist(&self) -> bool {
@@ -302,6 +372,7 @@ pub enum Query {
         search: String,
         genre: Option<String>,
         year: Option<u32>,
+        quality: Option<QualityFilter>,
     },
     Playlists,
     Playlist(String),
@@ -543,6 +614,7 @@ impl Server {
                 search,
                 genre,
                 year,
+                ..
             } => {
                 params.push(("IncludeItemTypes", "Audio".to_string()));
                 if let Some(album) = album {
@@ -560,12 +632,13 @@ impl Server {
                 if let Some(year) = year {
                     params.push(("Years", year.to_string()));
                 }
-                if catalog {
-                    params.push((
-                        "Fields",
-                        "Genres,ArtistItems,ProductionYear,PremiereDate".to_string(),
-                    ));
-                }
+                let audio_fields = "Container,AudioCodec,Bitrate,MediaStreams,Size";
+                let fields = if catalog {
+                    format!("Genres,ArtistItems,ProductionYear,PremiereDate,{audio_fields}")
+                } else {
+                    audio_fields.into()
+                };
+                params.push(("Fields", fields));
 
                 "/Items".to_string()
             }
@@ -1152,6 +1225,7 @@ mod tests {
                     search: String::new(),
                     genre: None,
                     year: None,
+                    quality: None,
                 },
                 0,
             )
