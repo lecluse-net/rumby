@@ -103,7 +103,6 @@ fn decode(
         "-nostdin",
         "-v",
         "error",
-        "-xerror",
         "-threads",
         "1",
         "-filter_threads",

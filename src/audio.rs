@@ -14,6 +14,7 @@ use std::thread;
 #[cfg(not(windows))]
 use std::time::Duration;
 
+mod buffer;
 mod meter;
 #[cfg(any(windows, test))]
 mod quantize;
@@ -206,7 +207,6 @@ fn decoder(input: &MediaInput, output: &OutputFormat, start: f64) -> Command {
         "-hide_banner",
         "-loglevel",
         "error",
-        "-xerror",
     ]);
     if start > 0.0 {
         command.args(["-ss", &format!("{start:.6}")]);
@@ -325,6 +325,12 @@ pub fn play(
     options: &Options,
 ) -> Result<()> {
     let mut decoder = Process::start(&mut decoder(input, &output, options.start))?;
+    let buffered = buffer::BufferedPcm::new(
+        decoder.0.stdout.take().unwrap(),
+        output.rate,
+        source.channels,
+        output.bits() / 8,
+    )?;
     let mut player = Process::start(
         pipewire(source, &output, options)
             .stdin(Stdio::piped())
@@ -332,7 +338,7 @@ pub fn play(
     )?;
     let read_activity = Arc::new(AtomicUsize::new(0));
     let mut decoded = PcmRead {
-        decoded: decoder.0.stdout.take().unwrap(),
+        decoded: buffered,
         read_activity: read_activity.clone(),
     };
     let mut sink = player.0.stdin.take().unwrap();
@@ -441,7 +447,7 @@ fn wait_pipewire(
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            // An odd counter means a decoder read is blocked. A changed counter covers
+            // An odd counter means the output is waiting for PCM. A changed counter covers
             // an input stall that ended just before the audio timeout fired.
             Err(mpsc::RecvTimeoutError::Timeout)
                 if remote_reads.is_some_and(|activity| {

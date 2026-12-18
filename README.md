@@ -2,15 +2,15 @@
 
 Rumby lit les flux audio originaux d’Emby et les fichiers locaux dans les formats décodés par le FFmpeg installé. Il détecte le format avec FFprobe, décode avec FFmpeg et transmet le PCM à la sortie audio choisie. Les originaux Emby prennent en charge les accès HTTP par plages, notamment pour les fichiers M4A dont l’index est en fin de fichier.
 
-Sur un réseau lent, la lecture Emby peut mettre plus de temps à démarrer ou marquer une pause le temps de recevoir la suite. Après une coupure temporaire, Rumby tente de reprendre le flux à l’octet suivant sans changer de morceau.
+Pour les fichiers locaux et Emby, Rumby attend une demi-seconde de son décodé avant de démarrer, ou la fin du morceau si elle arrive plus tôt. Il prépare ensuite jusqu’à dix secondes de son en mémoire (file limitée à 32 Mio) pour absorber les ralentissements passagers du processeur ou du réseau. Si cette réserve s’épuise, la lecture peut encore marquer une pause. Après une coupure temporaire, Rumby tente de reprendre le flux Emby à l’octet suivant sans changer de morceau.
 
 ## Installer Rumby
 
-- **Windows 10 ou 11 x64** — ouvre `Rumby-0.1.3-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
-- **Debian 13 amd64** — installe le paquet `rumby_0.1.3-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
+- **Windows 10 ou 11 x64** — ouvre `Rumby-0.1.4-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
+- **Debian 13 amd64** — installe le paquet `rumby_0.1.4-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
 
 ```bash
-sudo apt install ./dist/rumby_0.1.3-1_amd64.deb
+sudo apt install ./dist/rumby_0.1.4-1_amd64.deb
 ```
 
 ### Sortie audio sous Windows
@@ -108,3 +108,13 @@ cargo run --locked -- emby 12345 --rate 192000
 Pendant la lecture, `pw-top` montre le format et la fréquence négociés. Pour la Clarett de cette machine, `/proc/asound/C2Pre/pcm0p/sub0/hw_params` donne les paramètres PCM ouverts par le pilote. La concordance des fréquences est un premier contrôle. La validation bit-perfect demande une comparaison des échantillons sur un point de capture numérique identifié.
 
 [Plan de Rumby](PLAN.md)
+
+## Mode instrumental
+
+Dans le panneau **Paroles**, clique sur **Instrumental** pour retirer le chant du titre courant (fichier local ou Emby). La lecture continue pendant la préparation. Une fois le FLAC stéréo à 44,1 kHz prêt, Rumby reprend à la position courante. Pour écouter le résultat depuis le début, mets la lecture en pause au début du titre avant de lancer la préparation. Changer de titre annule le calcul et rétablit le mode original.
+
+Sous Windows, si le chargement du moteur échoue, installe le [redistribuable Microsoft Visual C++ x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+Le calcul utilise le processeur et nécessite ONNX Runtime 1.22 ou ultérieur, inclus dans les paquets Debian et Windows 0.1.4. Pour une compilation locale, installe la bibliothèque séparément. Si nécessaire, définis `ORT_DYLIB_PATH` avec le chemin absolu de la bibliothèque partagée (`libonnxruntime.so` ou `onnxruntime.dll`) avant de lancer Rumby. Au premier usage, Rumby télécharge [UVR-MDX-NET-Inst_HQ_3](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx) avec curl et vérifie son SHA-256. La séparation reste locale.
+
+Les accompagnements sont réutilisés à la prochaine activation. Ils restent sur disque sans limite automatique. Pour libérer de l’espace, supprime les fichiers FLAC du dossier `$XDG_CACHE_HOME/rumby/instrumental` (par défaut `~/.cache/rumby/instrumental`) ou `%LOCALAPPDATA%\rumby\instrumental` sous Windows. Les originaux restent intacts.

@@ -1911,16 +1911,15 @@ impl Desktop {
     fn playing_lyrics(&mut self, ui: &mut Ui) {
         let colors = palette(ui);
         let timed = self.lyrics.first().is_some_and(|line| line.time.is_some());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Paroles").strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(self.current.is_some(), Button::new("Karaoké"))
-                    .clicked()
-                {
-                    self.karaoke.open();
-                }
-            });
+        ui.label(RichText::new("Paroles").strong());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.current.is_some(), Button::new("Karaoké"))
+                .clicked()
+            {
+                self.karaoke.open();
+            }
+            self.instrumental_button(ui);
         });
         if timed {
             ui.checkbox(&mut self.follow_lyrics, "Suivre");

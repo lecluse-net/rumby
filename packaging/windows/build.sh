@@ -22,6 +22,6 @@ mkdir -p "$output"
 cargo build --manifest-path "$project/Cargo.toml" --target-dir "$target_dir" \
     --release --locked --features desktop --target "$target"
 makensis "-DVERSION=$version" "-DRUMBY_BIN=$target_dir/$target/release/rumby.exe" \
-    "-DFFMPEG_DIR=$ffmpeg" "-DOUTPUT=$stage/$installer" \
+    "-DORT_DIR=${ORT_DIR:?Indiquer le dossier ONNX Runtime Windows x64}" "-DFFMPEG_DIR=$ffmpeg" "-DOUTPUT=$stage/$installer" \
     "$project/packaging/windows/rumby.nsi"
 mv -- "$stage/$installer" "$output/$installer"

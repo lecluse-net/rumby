@@ -15,6 +15,10 @@ strip --strip-unneeded "$stage/usr/bin/rumby"
 install -Dm644 "$project/packaging/debian/rumby.desktop" "$stage/usr/share/applications/rumby.desktop"
 install -Dm644 "$project/assets/rumby.png" "$stage/usr/share/icons/hicolor/256x256/apps/rumby.png"
 install -Dm644 "$project/README.md" "$stage/usr/share/doc/rumby/README.md"
+: "${ORT_DIR:?Indiquer le dossier ONNX Runtime Linux de la même architecture}"
+install -Dm644 "$ORT_DIR/lib/libonnxruntime.so" "$stage/usr/lib/rumby/libonnxruntime.so"
+install -Dm644 "$ORT_DIR/LICENSE" "$stage/usr/share/doc/rumby/ONNX-LICENSE.txt"
+install -Dm644 "$ORT_DIR/ThirdPartyNotices.txt" "$stage/usr/share/doc/rumby/ONNX-ThirdPartyNotices.txt"
 glibc=$(objdump -T "$stage/usr/bin/rumby" | sed -n 's/.*(GLIBC_\([0-9.]*\)).*/\1/p' | sort -V | tail -1)
 [[ -n "$glibc" ]]
 case "$architecture" in
@@ -30,7 +34,7 @@ Priority: optional
 Architecture: $architecture
 Maintainer: Rumby <rumby@localhost>
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
-Depends: libc6 (>= $glibc), libgcc-s1, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, curl, ffmpeg, kdialog, pipewire, pipewire-bin, wireplumber
+Depends: libc6 (>= $glibc), libgcc-s1, libstdc++6, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, curl, ffmpeg, kdialog, pipewire, pipewire-bin, wireplumber
 Description: Lecteur de musique Rumby
  Lit les bibliothèques et playlists Emby ainsi que les fichiers locaux.
  Interface de bureau, sortie PipeWire et serveur MCP stdio.

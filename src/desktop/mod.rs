@@ -5,6 +5,7 @@ mod columns;
 mod controls;
 mod dialogs;
 mod filters;
+mod instrumental;
 mod karaoke;
 mod library;
 mod mcp;
@@ -260,6 +261,10 @@ enum RepeatMode {
 }
 
 enum Message {
+    Instrumental(
+        std::sync::Weak<std::sync::atomic::AtomicUsize>,
+        std::result::Result<PathBuf, String>,
+    ),
     PlaybackChanged,
     Shutdown,
     MediaKey(media_keys::Action),
@@ -389,6 +394,7 @@ struct Desktop {
     loading_details: bool,
     follow_lyrics: bool,
     lyric_line: Option<usize>,
+    instrumental: instrumental::Mode,
     karaoke: karaoke::Karaoke,
     playback: Playback,
     waveform: waveform::Waveform,
@@ -511,6 +517,7 @@ impl Desktop {
             loading_details: false,
             follow_lyrics: true,
             lyric_line: None,
+            instrumental: instrumental::Mode::Original,
             karaoke: karaoke::Karaoke::default(),
             playback: Playback::new(ctx),
             waveform: waveform::Waveform::default(),
@@ -1161,6 +1168,7 @@ impl Desktop {
                 self.cover = None;
                 self.playing_artwork = None;
                 self.lyrics.clear();
+                self.instrumental = instrumental::Mode::Original;
                 self.detail_version += 1;
                 self.loading_details = false;
             }
@@ -1751,6 +1759,7 @@ impl Desktop {
     fn set_track(&mut self, track: Track, position: f64, ctx: &Context) {
         self.startup_session = None;
         self.waiting_for_shuffle = false;
+        self.instrumental = instrumental::Mode::Original;
         self.detail_version += 1;
         self.follow_playing = true;
         self.cover = None;
@@ -1787,6 +1796,14 @@ impl Desktop {
                 position.min((self.playback.duration - 0.05).max(0.0))
             } else {
                 position
+            };
+            let mut processed;
+            let track = if let instrumental::Mode::Ready(path) = &self.instrumental {
+                processed = track.clone();
+                processed.source = TrackSource::File(path.clone());
+                &processed
+            } else {
+                track
             };
             if let Err(err) = self.playback.start(
                 track,
@@ -2027,6 +2044,24 @@ impl Desktop {
                 {
                     self.pending_playlist = None;
                     self.play_playlist(ctx);
+                }
+            }
+            Message::Instrumental(job, result) => {
+                if let instrumental::Mode::Preparing(active) = &self.instrumental
+                    && job.ptr_eq(&std::sync::Arc::downgrade(active))
+                {
+                    match result {
+                        Ok(path) => {
+                            self.instrumental = instrumental::Mode::Ready(path);
+                            if self.playback.running() {
+                                self.restart(self.playback.position());
+                            }
+                        }
+                        Err(error) => {
+                            self.instrumental = instrumental::Mode::Original;
+                            self.error = Some(format!("Instrumental — {error}"));
+                        }
+                    }
                 }
             }
             Message::Details(version, details) if version == self.detail_version => {

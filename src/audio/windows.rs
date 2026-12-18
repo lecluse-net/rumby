@@ -1,6 +1,6 @@
 mod asio;
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -303,7 +303,7 @@ pub fn outputs(backend: Backend) -> Result<Vec<(String, String)>> {
 type Meter = meter::MeteredSink<io::Sink, fn([f64; 2])>;
 
 struct Pcm {
-    input: BufReader<std::process::ChildStdout>,
+    input: super::buffer::BufferedPcm,
     width: usize,
     channels: usize,
     meter: Option<Meter>,
@@ -370,7 +370,12 @@ pub fn play(
     }
     let mut process = Process::start(&mut decoder(input, &output, options.start))?;
     let pcm = Pcm {
-        input: BufReader::new(process.0.stdout.take().unwrap()),
+        input: super::buffer::BufferedPcm::new(
+            process.0.stdout.take().unwrap(),
+            output.rate,
+            source.channels,
+            output.bits() / 8,
+        )?,
         channels: source.channels.into(),
         width: (output.bits() / 8).into(),
         meter: options.meter.then(|| {
