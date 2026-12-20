@@ -1,13 +1,14 @@
+use crate::desktop::i18n::{msg, tr};
 use std::path::PathBuf;
 
 use crate::Result;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub use kde::{open_audio, save};
 #[cfg(windows)]
 pub use windows::{open_audio, save};
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod kde {
     use super::*;
     use std::ffi::OsString;
@@ -15,11 +16,11 @@ mod kde {
     use std::process::{Command, Output};
 
     fn checked(output: std::io::Result<Output>) -> Result<Option<Vec<u8>>> {
-        let output = output.map_err(|err| format!("Impossible de lancer kdialog · {err}"))?;
+        let output = output.map_err(|err| msg!("Impossible de lancer kdialog · {err}", [err]))?;
         match output.status.code() {
             Some(0) => Ok(Some(output.stdout)),
             Some(1) => Ok(None),
-            _ => Err(format!("La boîte de dialogue a échoué ({}).", output.status).into()),
+            _ => Err(msg!("La boîte de dialogue a échoué ({}).", [], output.status).into()),
         }
     }
 
@@ -28,7 +29,7 @@ mod kde {
             .args([
                 "--getopenfilename",
                 "",
-                "*|Tous les fichiers",
+                &format!("*|{}", tr("Tous les fichiers")),
                 "--multiple",
                 "--separate-output",
             ])
@@ -50,13 +51,70 @@ mod kde {
         let output = Command::new("kdialog")
             .args(["--title", title, "--getsavefilename"])
             .arg(initial)
-            .arg(format!("*.{extension}|Fichier {extension} (*.{extension})"))
+            .arg(format!("*.{extension}|{extension} (*.{extension})"))
             .env_remove("EMBY_TOKEN")
             .output();
         Ok(checked(output)?.map(|bytes| {
             let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
             PathBuf::from(OsString::from_vec(path.to_vec()))
         }))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::{choose_directory, open_audio, save};
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+
+    // Arguments are passed separately so names are never evaluated as script.
+    const PICKER: &str = r#"
+    function run(args) {
+        const app = Application.currentApplication();
+        app.includeStandardAdditions = true;
+        try {
+            let paths;
+            switch (args[0]) {
+                case "open":
+                    paths = app.chooseFile({multipleSelectionsAllowed:true, withPrompt:args[1]});
+                    break;
+                case "save":
+                    paths = [app.chooseFileName({withPrompt:args[1], defaultName:args[2]})];
+                    break;
+                case "folder":
+                    paths = [app.chooseFolder()];
+                    break;
+            }
+            return JSON.stringify(paths.map(p => p.toString()));
+        } catch (e) {
+            if (e.errorNumber === -128) return "[]";
+            throw e;
+        }
+    }"#;
+
+    fn pick(args: &[&str]) -> Result<Vec<PathBuf>> {
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", PICKER])
+            .args(args)
+            .env_remove("EMBY_TOKEN")
+            .output()?;
+        if !out.status.success() {
+            return Err(msg!("La boîte de dialogue a échoué ({}).", [], out.status).into());
+        }
+        Ok(serde_json::from_slice(&out.stdout)?)
+    }
+
+    pub fn open_audio() -> Result<Vec<PathBuf>> {
+        pick(&["open", tr("Ouvrir des fichiers audio")])
+    }
+
+    pub fn save(title: &str, filename: &str, _: &str) -> Result<Option<PathBuf>> {
+        Ok(pick(&["save", title, filename])?.pop())
+    }
+
+    pub fn choose_directory() -> Result<Option<PathBuf>> {
+        Ok(pick(&["folder"])?.pop())
     }
 }
 
@@ -71,7 +129,7 @@ mod windows {
     };
 
     pub fn open_audio() -> Result<Vec<PathBuf>> {
-        dialog("Ouvrir des fichiers audio", "", "", false)
+        dialog(tr("Ouvrir des fichiers audio"), "", "", false)
     }
 
     pub fn save(title: &str, filename: &str, extension: &str) -> Result<Option<PathBuf>> {
@@ -82,9 +140,9 @@ mod windows {
         let title: Vec<_> = title.encode_utf16().chain([0]).collect();
         let extension_wide: Vec<_> = extension.encode_utf16().chain([0]).collect();
         let filter: Vec<_> = if save {
-            format!("Fichier {extension}\0*.{extension}\0\0")
+            format!("{extension}\0*.{extension}\0\0")
         } else {
-            "Tous les fichiers\0*.*\0\0".into()
+            format!("{}\0*.*\0\0", tr("Tous les fichiers"))
         }
         .encode_utf16()
         .collect();
@@ -122,14 +180,23 @@ mod windows {
             return if error == 0 {
                 Ok(Vec::new())
             } else {
-                Err(format!("La boîte de dialogue Windows a échoué ({error:#x}).").into())
+                Err(msg!(
+                    "La boîte de dialogue a échoué ({}).",
+                    [],
+                    format_args!("{error:#x}")
+                )
+                .into())
             };
         }
         let mut names = buffer
             .split(|&unit| unit == 0)
             .take_while(|part| !part.is_empty())
             .map(OsString::from_wide);
-        let root = PathBuf::from(names.next().ok_or("Windows n’a renvoyé aucun chemin.")?);
+        let root = PathBuf::from(
+            names
+                .next()
+                .ok_or(tr("Windows n’a renvoyé aucun chemin."))?,
+        );
         let items: Vec<_> = names.map(|name| root.join(name)).collect();
         Ok(if items.is_empty() { vec![root] } else { items })
     }

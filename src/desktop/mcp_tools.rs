@@ -595,7 +595,7 @@ fn page_items<'a>(
 fn track_data(track: &Track) -> Value {
     let id = match &track.source {
         TrackSource::Emby(id) => Some(id),
-        TrackSource::File(_) => None,
+        TrackSource::File(_) | TrackSource::Remote(..) => None,
     };
     json!({"id":id,"title":track.title,"artist":track.artist,"artist_id":track.artist_id,
         "album":track.album,"album_id":track.album_id,"playlist_item_id":track.playlist_item_id,
@@ -734,7 +734,7 @@ impl Desktop {
                     self.show_mcp_group(kind, item, true, ctx);
                     self.play_program(tracks, None, ctx);
                 } else {
-                    if self.program.contains_only_local_files() {
+                    if self.program.independent_of_emby() {
                         self.program = Default::default();
                     }
                     self.play_direct(tracks.remove(0), ctx);

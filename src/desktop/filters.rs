@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::collections::BTreeSet;
 
 use super::library::Item;
@@ -15,12 +16,12 @@ pub enum Filter {
 impl Filter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Artist => "Artiste",
-            Self::Album => "Album",
-            Self::Genre => "Genre",
-            Self::Year => "Année",
-            Self::Quality => "Qualité",
-            Self::Search => "Recherche",
+            Self::Artist => tr("Artiste"),
+            Self::Album => tr("Album"),
+            Self::Genre => tr("Genre"),
+            Self::Year => tr("Année"),
+            Self::Quality => tr("Qualité"),
+            Self::Search => tr("Recherche"),
         }
     }
 }
@@ -99,8 +100,8 @@ impl AudioFormat {
             Self::WmaLossless => "WMA Lossless",
             Self::Ape => "APE",
             Self::WavPack => "WavPack",
-            Self::Other => "Autres formats",
-            Self::Unknown => "Format inconnu",
+            Self::Other => tr("Autres formats"),
+            Self::Unknown => tr("Format inconnu"),
         }
     }
 }
@@ -128,9 +129,9 @@ impl BitrateBand {
         let low = Self::LOW_LIMIT / 1_000;
         let high = Self::HIGH_LIMIT / 1_000;
         match self {
-            Self::Low => format!("Bas · < {low} kb/s"),
-            Self::Medium => format!("Moyen · {low}–{high} kb/s"),
-            Self::High => format!("Élevé · > {high} kb/s"),
+            Self::Low => msg!("Bas · < {low} kb/s", [low]),
+            Self::Medium => msg!("Moyen · {low}–{high} kb/s", [low, high]),
+            Self::High => msg!("Élevé · > {high} kb/s", [high]),
         }
     }
 }

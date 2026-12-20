@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::Result;
-use crate::source::{Emby, Source};
+use crate::source::{Emby, Request, Source};
 
 pub struct MediaInput {
     location: OsString,
@@ -19,6 +19,10 @@ pub struct MediaInput {
 impl MediaInput {
     pub fn open(source: &Source) -> Result<Self> {
         match source {
+            #[cfg(feature = "desktop")]
+            Source::Remote(source, id) => {
+                Self::remote(crate::desktop::sources::resolve(source, id)?)
+            }
             Source::File(path) => {
                 let path = std::fs::canonicalize(path).map_err(|err| {
                     io::Error::new(err.kind(), format!("{} ({err})", path.display()))
@@ -37,7 +41,17 @@ impl MediaInput {
     }
 
     pub fn emby(server: Emby, id: &str) -> Result<Self> {
-        let relay = Relay::start(server, id)?;
+        if !crate::source::valid_item_id(id) {
+            return Err("Identifiant de piste Emby invalide.".into());
+        }
+        Self::remote(Request {
+            url: format!("{}/Audio/{id}/stream?Static=true", server.base),
+            header: Some(format!("X-Emby-Token: {}", server.token)),
+        })
+    }
+
+    pub fn remote(request: Request) -> Result<Self> {
+        let relay = Relay::start(request)?;
         let location = relay.url.clone().into();
         Ok(Self {
             location,
@@ -84,10 +98,7 @@ struct Relay {
 }
 
 impl Relay {
-    fn start(emby: Emby, id: &str) -> Result<Self> {
-        if !crate::source::valid_item_id(id) {
-            return Err("Identifiant de piste Emby invalide.".into());
-        }
+    fn start(request: Request) -> Result<Self> {
         // FFmpeg can seek over HTTP. Relay byte ranges locally and keep the Emby
         // token on curl's stdin so it is absent from FFmpeg's URL and arguments.
         let socket = TcpListener::bind("127.0.0.1:0")?;
@@ -99,7 +110,7 @@ impl Relay {
         let url = format!("http://{}{path}", socket.local_addr()?);
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = stopped.clone();
-        let uri = format!("/Audio/{id}/stream?Static=true");
+
         let listener = thread::Builder::new().spawn(move || {
             loop {
                 if worker_stopped.load(Ordering::Relaxed) {
@@ -107,15 +118,14 @@ impl Relay {
                 }
                 match socket.accept() {
                     Ok((stream, _)) => {
-                        let emby = emby.clone();
-                        let uri = uri.clone();
+                        let request = request.clone();
                         let path = path.clone();
                         thread::spawn(move || {
-                            if let Err(err) = forward(stream, &path, &emby, &uri)
+                            if let Err(err) = forward(stream, &path, &request)
                                 && err.kind() != io::ErrorKind::BrokenPipe
                                 && err.kind() != io::ErrorKind::ConnectionReset
                             {
-                                eprintln!("Flux Emby interrompu ({err}).");
+                                eprintln!("Flux audio interrompu ({err}).");
                             }
                         });
                     }
@@ -143,7 +153,7 @@ impl Drop for Relay {
     }
 }
 
-fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Result<()> {
+fn forward(mut stream: TcpStream, path: &str, upstream_request: &Request) -> io::Result<()> {
     // On Windows, accept inherits nonblocking mode from the listener.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -181,7 +191,7 @@ fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Res
             }
         }
     }
-    let mut curl = emby.stream_command(uri);
+    let mut curl = upstream_request.command();
     curl.args([
         "--no-fail",
         "--no-location",
@@ -198,7 +208,7 @@ fn forward(mut stream: TcpStream, path: &str, emby: &Emby, uri: &str) -> io::Res
     if let Some(range) = range {
         curl.args(["--range", &range]);
     }
-    let mut download = emby.request(curl)?;
+    let mut download = upstream_request.start(curl)?;
     let mut upstream = BufReader::new(download.0.stdout.take().unwrap());
     let response = match response_headers(&mut upstream) {
         Ok(response) => response,
@@ -301,7 +311,16 @@ mod tests {
         let emby = Emby::new("http://127.0.0.1:1".into(), "fixture".into()).unwrap();
 
         thread::scope(|scope| {
-            let relay = scope.spawn(|| forward(stream, "/audio", &emby, "/unused"));
+            let relay = scope.spawn(|| {
+                forward(
+                    stream,
+                    "/audio",
+                    &Request {
+                        url: emby.base.clone(),
+                        header: None,
+                    },
+                )
+            });
             thread::sleep(Duration::from_millis(50));
             client.write_all(b"GET /other HTTP/1.1\r\n\r\n").unwrap();
             let mut response = Vec::new();

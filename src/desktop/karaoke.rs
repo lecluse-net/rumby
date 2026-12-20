@@ -1,42 +1,114 @@
+use crate::desktop::i18n::tr;
+mod ambience;
+mod visuals;
+pub(super) use ambience::Settings;
+
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Color32, Context, Frame, Id, Label, Layout, Margin, Mesh, Modal, Pos2, Rect,
-    RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, style::ScrollAnimation,
+    self, Align, Color32, Context, Frame, Id, Label, Layout, Margin, Modal, RichText, ScrollArea,
+    Ui, Vec2, style::ScrollAnimation,
 };
 use eframe::emath::GuiRounding;
 
 use super::Desktop;
-use super::appearance::{Palette, palette};
-use super::library::Lyric;
+use super::appearance::palette;
+use super::controls::{Icon, IconButtonStyle, icon_button};
+use super::library::{Lyric, MusicTags};
+use super::meters::{self, Lights};
+use ambience::{Mode, Theme};
+use visuals::{Show, paint_stage};
 
 #[derive(Default)]
 pub(super) struct Karaoke {
     pub open: bool,
+    pub(super) music: MusicTags,
+    selection: ambience::Selection,
+    temporary_theme: Option<Theme>,
+    show: Show,
     centered: Option<(u64, usize, Vec2, bool)>,
     entered_fullscreen: bool,
+    cursor_deadline: Option<f64>,
     untimed_reference: Option<(u64, f32)>,
 }
 
 impl Karaoke {
     pub fn open(&mut self) {
         self.open = true;
+        self.cursor_deadline = None;
         self.centered = None;
+    }
+
+    pub(super) fn toggle(&mut self, ctx: &Context, has_track: bool) {
+        if self.open {
+            self.handle(ctx, Action::Close, false);
+        } else if has_track {
+            self.open();
+        }
+    }
+
+    pub(super) fn toggle_fullscreen(&mut self, ctx: &Context) {
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        self.handle(ctx, Action::Fullscreen, fullscreen);
+    }
+
+    fn effective_settings(&self, mut configured: Settings) -> Settings {
+        if let Some(theme) = self.temporary_theme {
+            configured.mode = Mode::Fixed(theme);
+        }
+        configured
+    }
+
+    fn cursor(&mut self, ctx: &Context) {
+        let (now, moved) = ctx.input(|input| {
+            (
+                input.time,
+                input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_))),
+            )
+        });
+        let deadline = self.cursor_deadline.get_or_insert(now + 1.0);
+        if moved || egui::Popup::is_any_open(ctx) {
+            *deadline = now + 1.0;
+        }
+        let remaining = *deadline - now;
+        if remaining <= 0.0 {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        } else {
+            // The timer must also fire while playback is paused.
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+        }
     }
 
     fn handle(&mut self, ctx: &Context, action: Action, fullscreen: bool) {
         match action {
             Action::None => {}
+            Action::Ambience(theme) => {
+                self.temporary_theme = theme;
+                ctx.request_repaint();
+            }
             Action::Fullscreen => {
                 let enable = !fullscreen;
-                self.entered_fullscreen = enable;
+                self.entered_fullscreen =
+                    self.open && enable && ctx.viewport_id() == egui::ViewportId::ROOT;
                 ctx.send_viewport_cmd_to(
-                    egui::ViewportId::ROOT,
+                    ctx.viewport_id(),
                     egui::ViewportCommand::Fullscreen(enable),
                 );
             }
             Action::Close => {
                 self.open = false;
+                // K can close a detached stage from the main window.
+                for viewport in [egui::ViewportId::ROOT, super::windows::stage_id()] {
+                    visuals::release(ctx, viewport);
+                    ctx.data_mut(|d| {
+                        d.remove::<std::sync::Arc<LyricLayout>>(Id::new(("lyric-layout", viewport)))
+                    });
+                }
+                self.temporary_theme = None;
+                egui::Popup::close_id(ctx, ambience_menu_id());
                 if std::mem::take(&mut self.entered_fullscreen) {
                     ctx.send_viewport_cmd_to(
                         egui::ViewportId::ROOT,
@@ -45,6 +117,9 @@ impl Karaoke {
                 }
             }
         }
+        if self.open {
+            self.cursor(ctx);
+        }
     }
 }
 
@@ -52,31 +127,18 @@ impl Karaoke {
 enum Action {
     #[default]
     None,
+    Ambience(Option<Theme>),
     Fullscreen,
     Close,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Stage {
-    position: f64,
-    progress: Option<f32>,
     levels: [f32; 2],
-}
-
-impl Stage {
-    fn new(position: f64, duration: f64, levels: [f32; 2]) -> Self {
-        let position = if position.is_finite() {
-            position.max(0.0)
-        } else {
-            0.0
-        };
-        Self {
-            position,
-            progress: (duration.is_finite() && duration > 0.0)
-                .then(|| (position / duration).clamp(0.0, 1.0) as f32),
-            levels,
-        }
-    }
+    lights: Lights,
+    entry: f32,
+    instrumental: f32,
+    show: Show,
 }
 
 pub(super) fn active_line(lyrics: &[Lyric], position: f64) -> Option<usize> {
@@ -123,15 +185,52 @@ impl Desktop {
         if !self.karaoke.open {
             return;
         }
-        let stage = Stage::new(
-            self.playback.position(),
-            self.playback.duration,
-            self.playback.meters.levels(),
+        let position = self
+            .pending_seek
+            .unwrap_or_else(|| self.playback.position())
+            .max(0.0);
+        let levels = self.playback.meters.levels();
+        let configured = self.interface.karaoke;
+        let settings = self.karaoke.effective_settings(configured);
+        let lights = settings.lights(self.playback.meters.lights);
+        let selection = self.karaoke.selection.select(
+            &self.karaoke.music.genre,
+            self.detail_version,
+            settings.mode,
         );
-        let cue = cue(&self.lyrics, stage.position, self.playback.duration);
+        // Use the same tempo as the player, including formats without a native tag reader.
+        let player_bpm = self
+            .playback
+            .technical
+            .as_ref()
+            .map(|format| format.bpm as f32);
+        self.karaoke.show.style =
+            visuals::Style::selected(&self.karaoke.music, player_bpm, lights, selection, settings);
+        self.karaoke.show.advance(
+            self.detail_version,
+            self.playback.position(),
+            levels,
+            lights,
+        );
+        self.karaoke
+            .show
+            .envelope(position, self.playback.duration, levels);
+        let has_lyrics = self.lyrics.iter().any(|line| !line.text.trim().is_empty());
+        let stage = Stage {
+            instrumental: ctx.animate_bool_with_time(
+                Id::new("karaoke-instrumental"),
+                !has_lyrics,
+                0.6,
+            ),
+            levels,
+            lights,
+            show: self.karaoke.show,
+            entry: entry_signal(&self.lyrics, position),
+        };
+        let cue = cue(&self.lyrics, position, self.playback.duration);
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
         if self.playback.playing() {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         let version = self.detail_version;
         let window_size = ctx.content_rect().size();
@@ -162,7 +261,7 @@ impl Desktop {
             Cue::Untimed(None) => (None, Scroll::Center(None, ScrollAnimation::none()), None),
         };
         let title = self.current.as_ref().map_or_else(
-            || "Karaoké".to_string(),
+            || tr("Karaoké").to_string(),
             |track| {
                 if track.artist.is_empty() {
                     track.title.clone()
@@ -173,27 +272,26 @@ impl Desktop {
         );
         let mut measured = false;
         let mut untimed_reference = None;
-        let modal = overlay(ctx, &title, fullscreen, stage, |ui| {
+        let modal = overlay(ctx, fullscreen, stage, |ui| {
+            let action = header(
+                ui,
+                &title,
+                fullscreen,
+                configured.mode,
+                self.karaoke.temporary_theme,
+                |ui| self.transport_buttons(ui, ctx, false),
+            );
+            meters::with_timeline(ui, stage.levels, |ui| self.transport_timeline(ui));
+            ui.add_space(8.0);
             measured = !ui.is_sizing_pass();
-            if self.lyrics.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    if self.loading_details {
-                        ui.spinner();
-                    } else {
-                        ui.label(if self.current.is_some() {
-                            "Aucune parole intégrée."
-                        } else {
-                            "Aucun morceau en cours."
-                        });
-                    }
-                });
-            } else {
+            if has_lyrics {
                 untimed_reference = ui
                     .push_id(("karaoke-track", version), |ui| {
                         lyrics_view(ui, &self.lyrics, active, scroll).inner
                     })
                     .inner;
             }
+            action
         });
         if measured {
             self.karaoke.centered = target;
@@ -206,184 +304,225 @@ impl Desktop {
         } else {
             modal.inner
         };
+        if matches!(action, Action::Close) {
+            self.pending_seek = None;
+        }
         self.karaoke.handle(ctx, action, fullscreen);
     }
 }
 
+// Fit the whole stage, including the lights at the edges, without resizing the player.
+fn stage_size(available: Vec2) -> Vec2 {
+    let unit = (available.x / 16.).min(available.y / 9.);
+    egui::vec2(16., 9.) * unit
+}
+
 fn overlay(
     ctx: &Context,
-    title: &str,
     fullscreen: bool,
     stage: Stage,
-    body: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui) -> Action,
 ) -> egui::ModalResponse<Action> {
     let margin = 22;
-    let window_share = if fullscreen { 0.94 } else { 0.88 };
-    let size = (ctx.content_rect().size() * window_share - Vec2::splat(f32::from(margin) * 2.0))
-        .max(Vec2::splat(1.0))
-        .round_ui();
-    let style = ctx.global_style();
-    let frame = Frame::popup(&style)
+    let screen = ctx.content_rect();
+    let padding = Vec2::splat(f32::from(margin) * 2.0);
+    let style = ctx.style_of(egui::Theme::Dark);
+    let id = Id::new("rumby-karaoke");
+    let fill_window = fullscreen || ctx.viewport_id() == super::windows::stage_id();
+    let (frame, backdrop, scale) = if fill_window {
+        (Frame::NONE, Color32::BLACK, 1.0)
+    } else {
+        (Frame::popup(&style), Color32::from_black_alpha(112), 0.88)
+    };
+    let stage_size = stage_size(screen.size()) * scale;
+    let size = stage_size - padding;
+    // Position from the current viewport, not egui's previous frame measurement.
+    let offset = (screen.size() - stage_size) * 0.5 - Vec2::splat(frame.stroke.width);
+    let area = Modal::default_area(id)
+        .anchor(egui::Align2::LEFT_TOP, offset)
+        .constrain(false)
+        .fade_in(!fill_window);
+    let modal = Modal::new(id).backdrop_color(backdrop).area(area);
+    let frame = frame
         .inner_margin(Margin::same(margin))
         .fill(style.visuals.window_fill().gamma_multiply(0.84));
-    Modal::new(Id::new("rumby-karaoke"))
-        .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(112))
-        .show(ctx, |ui| {
-            ui.set_width(size.x);
-            ui.set_height(size.y);
-            let colors = palette(ui);
-            paint_stage(ui, frame.fill_rect(ui.max_rect()), colors, stage);
-            let action = ui
-                .horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close = ui.button("Fermer").on_hover_text("Échap").clicked();
-                        let fullscreen_label = if fullscreen {
-                            "Quitter le plein écran"
-                        } else {
-                            "Plein écran"
-                        };
-                        let toggle = ui.button(fullscreen_label).clicked();
-                        ui.add_space(8.0);
-                        level_bars(ui, colors, stage);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(Label::new(RichText::new(title).strong()).truncate());
-                        });
-                        if close {
-                            Action::Close
-                        } else if toggle {
-                            Action::Fullscreen
-                        } else {
-                            Action::None
+    modal.frame(frame).show(ctx, |ui| {
+        ui.set_style(style);
+        let size = size.max(Vec2::splat(1.0));
+        ui.set_width(size.x);
+        ui.set_height(size.y);
+        let colors = palette(ui);
+        let bounds = egui::Rect::from_center_size(screen.center(), stage_size);
+        paint_stage(ui, bounds, colors, stage);
+        body(ui)
+    })
+}
+
+fn ambience_menu_id() -> Id {
+    Id::new("karaoke-ambience-menu")
+}
+
+fn ambience_button(ui: &mut Ui, configured: Mode, current: Option<Theme>) -> Action {
+    let saved = match configured {
+        Mode::Auto => tr("Selon le genre"),
+        Mode::Random => tr("Aléatoire par morceau"),
+        Mode::Procedural => tr("Sans image de fond"),
+        Mode::Fixed(theme) => theme.label(),
+    };
+    let default = format!("{} · {saved}", tr("Selon la configuration"));
+    let label = format!(
+        "{} · {}",
+        tr("Ambiance du karaoké"),
+        current.map(Theme::label).unwrap_or(&default)
+    );
+    let button = icon_button(
+        ui,
+        Icon::Ambience,
+        &label,
+        true,
+        current.is_some(),
+        IconButtonStyle::Plain,
+    );
+    if let Some(theme) = current {
+        ui.painter().circle_filled(
+            button.rect.right_bottom() - Vec2::splat(6.),
+            3.5,
+            theme.colors()[0],
+        );
+    }
+
+    let mut action = Action::None;
+    egui::Popup::menu(&button)
+        .id(ambience_menu_id())
+        .align(egui::RectAlign::BOTTOM_END)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(438.)
+        .show(|ui| {
+            ui.spacing_mut().interact_size.y = 25.;
+            ui.spacing_mut().item_spacing.y = 3.;
+            if ui.radio(current.is_none(), default).clicked() {
+                action = Action::Ambience(None);
+                ui.close();
+            }
+            ui.separator();
+            ui.strong(tr("Pour cette session de karaoké"));
+            ScrollArea::vertical()
+                .max_height((ui.ctx().content_rect().height() - 200.).max(112.))
+                .show(ui, |ui| {
+                    ui.columns(2, |columns| {
+                        let rows = Theme::ALL.len().div_ceil(2);
+                        for (i, &theme) in Theme::ALL.iter().enumerate() {
+                            let column = &mut columns[i / rows];
+                            if column
+                                .radio(current == Some(theme), theme.label())
+                                .clicked()
+                            {
+                                action = Action::Ambience(Some(theme));
+                                column.close();
+                            }
                         }
-                    })
-                    .inner
-                })
-                .inner;
-            ui.add_space(8.0);
-            progress_track(ui, colors, stage.progress);
-            ui.add_space(8.0);
-            body(ui);
-            action
+                    });
+                });
+        });
+    action
+}
+
+fn header(
+    ui: &mut Ui,
+    title: &str,
+    fullscreen: bool,
+    configured: Mode,
+    current: Option<Theme>,
+    buttons: impl FnOnce(&mut Ui),
+) -> Action {
+    let action = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 38.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = icon_button(
+                    ui,
+                    Icon::Close,
+                    tr("Fermer le karaoké (K ou Échap)"),
+                    true,
+                    false,
+                    IconButtonStyle::Plain,
+                )
+                .clicked();
+                let toggle = icon_button(
+                    ui,
+                    Icon::Fullscreen(fullscreen),
+                    if fullscreen {
+                        tr("Quitter le plein écran (F)")
+                    } else {
+                        tr("Plein écran (F)")
+                    },
+                    true,
+                    fullscreen,
+                    IconButtonStyle::Plain,
+                )
+                .clicked();
+                let ambience = ambience_button(ui, configured, current);
+                // Six square buttons, separator, loading indicator and seven gaps.
+                let width = 6.0 * ui.spacing().interact_size.y
+                    + 6.0
+                    + 14.0
+                    + 7.0 * ui.spacing().item_spacing.x;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 38.0),
+                    Layout::left_to_right(Align::Center),
+                    buttons,
+                );
+                ui.add_space(8.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(RichText::new(title).strong()).truncate());
+                });
+                if close {
+                    Action::Close
+                } else if toggle {
+                    Action::Fullscreen
+                } else {
+                    ambience
+                }
+            })
+            .inner
         })
+        .inner;
+    ui.add_space(8.0);
+    action
 }
 
-fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, stage: Stage) {
-    let painter = ui.painter_at(bounds);
-    let phase = stage.position as f32;
-    let strength = (stage.levels[0] + stage.levels[1]) * 0.5;
-    let radius = bounds.height().min(bounds.width() * 0.55);
-    let intensity = if colors.dark { 0.30 } else { 0.21 };
-    for (x, y, tint, speed) in [
-        (0.08, 0.22, colors.link, 0.27),
-        (0.91, 0.73, colors.accent, -0.34),
-    ] {
-        let movement = phase * speed;
-        let center = egui::pos2(
-            bounds.left() + bounds.width() * (x + 0.055 * movement.sin()),
-            bounds.top() + bounds.height() * (y + 0.07 * movement.cos()),
-        );
-        let glow = tint.gamma_multiply(intensity * (0.64 + 0.36 * strength));
-        painter.add(Shape::mesh(halo(
-            center,
-            radius * (0.84 + strength * 0.16),
-            glow,
-        )));
-    }
-    for (index, (x, y)) in [
-        (0.07, 0.37),
-        (0.16, 0.58),
-        (0.055, 0.78),
-        (0.86, 0.33),
-        (0.94, 0.53),
-        (0.82, 0.82),
-    ]
-    .into_iter()
-    .enumerate()
+// A long gap is only a hint of an instrumental break. Never guess from untimed text.
+fn entry_signal(lyrics: &[Lyric], position: f64) -> f32 {
+    let next = lyrics.partition_point(|line| line.time.is_some_and(|t| t < position - 0.3));
+    let Some(line) = lyrics.get(next) else {
+        return 0.0;
+    };
+    let Some(time) = line.time else { return 0.0 };
+    if line.text.trim().is_empty()
+        || (next > 0
+            && !lyrics[next - 1].text.trim().is_empty()
+            && lyrics[next - 1].time.is_none_or(|last| time - last < 7.0))
     {
-        let twinkle = (phase * 1.3 + index as f32 * 1.9).sin();
-        let center = egui::pos2(
-            bounds.left() + bounds.width() * x,
-            bounds.top() + bounds.height() * y + 4.0 * twinkle,
-        );
-        let size = 2.8 + twinkle;
-        let tint = if index % 2 == 0 {
-            colors.link
-        } else {
-            colors.accent
-        };
-        let stroke = Stroke::new(1.0_f32, tint.gamma_multiply(0.45 + 0.15 * twinkle));
-        painter.line_segment(
-            [
-                center - egui::vec2(size, 0.0),
-                center + egui::vec2(size, 0.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                center - egui::vec2(0.0, size),
-                center + egui::vec2(0.0, size),
-            ],
-            stroke,
-        );
+        return 0.0;
     }
+    let remaining = (time - position) as f32;
+    (1.0 - remaining.max(0.0) / 3.0 + remaining.min(0.0) / 0.3).clamp(0.0, 1.0)
 }
 
-fn halo(center: Pos2, radius: f32, color: Color32) -> Mesh {
-    const SEGMENTS: u32 = 32;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, color);
-    for segment in 0..=SEGMENTS {
-        let angle = segment as f32 * std::f32::consts::TAU / SEGMENTS as f32;
-        mesh.colored_vertex(
-            center + radius * egui::vec2(angle.cos(), angle.sin()),
-            Color32::TRANSPARENT,
-        );
-    }
-    for segment in 1..=SEGMENTS {
-        mesh.add_triangle(0, segment, segment + 1);
-    }
-    mesh
+// Keep offsets, not galleys or strings. Wrapped lines can have different heights.
+struct LyricLayout {
+    track: Id,
+    width: f32,
+    font_size: f32,
+    pixels_per_point: f32,
+    rows: Vec<egui::Rangef>,
 }
 
-fn level_bars(ui: &mut Ui, colors: Palette, stage: Stage) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(48.0, 18.0), Sense::hover());
-    for index in 0..9 {
-        let t = index as f32 / 8.0;
-        let level = egui::lerp(stage.levels[0]..=stage.levels[1], t);
-        let rhythm = (stage.position as f32 * 4.0 + index as f32 * 1.4).sin();
-        let height = 3.0 + level * (10.0 + 5.0 * rhythm);
-        let center = egui::pos2(egui::lerp(rect.x_range().shrink(2.0), t), rect.center().y);
-        let color = colors
-            .link
-            .lerp_to_gamma(colors.accent, t)
-            .gamma_multiply(0.52 + level * 0.48);
-        ui.painter().rect_filled(
-            Rect::from_center_size(center, egui::vec2(3.0, height)),
-            2.0,
-            color,
-        );
-    }
-}
-
-fn progress_track(ui: &mut Ui, colors: Palette, progress: Option<f32>) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 2.0, colors.border.gamma_multiply(0.55));
-    if let Some(progress) = progress.filter(|&value| value > 0.0) {
-        let x = egui::lerp(rect.x_range(), progress);
-        let mut mesh = Mesh::default();
-        for (px, color) in [
-            (rect.left(), colors.link),
-            (x, colors.link.lerp_to_gamma(colors.accent, progress)),
-        ] {
-            mesh.colored_vertex(egui::pos2(px, rect.top()), color);
-            mesh.colored_vertex(egui::pos2(px, rect.bottom()), color);
-        }
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(1, 3, 2);
-        ui.painter().add(Shape::mesh(mesh));
+impl LyricLayout {
+    fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let start = self.rows.partition_point(|row| row.max < top);
+        let end = self.rows.partition_point(|row| row.min <= bottom);
+        start.saturating_sub(1)..(end + 1).min(self.rows.len())
     }
 }
 
@@ -396,65 +535,106 @@ fn lyrics_view(
     ui.spacing_mut().scroll.fade.strength = 0.0;
     const REFERENCE_WIDTH: f32 = 1920.0;
     const REFERENCE_FONT_SIZE: f32 = 41.0;
-    let window_width = ui.ctx().content_rect().width();
+    let window_width = stage_size(ui.ctx().content_rect().size()).x;
     let font_size = (REFERENCE_FONT_SIZE * window_width / REFERENCE_WIDTH).max(1.0);
     let padding = ((ui.available_height() - font_size * 1.4) * 0.5).max(0.0);
     let colors = palette(ui);
     let animated = matches!(scroll, Scroll::Center(_, animation) if animation.duration.max > 0.0);
     ScrollArea::vertical()
         .id_salt("karaoke-lyrics")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .animated(animated)
         .show_viewport(ui, |ui, viewport| {
             let origin = ui.max_rect().top();
-            let relative_line = match scroll {
-                Scroll::Relative { line, .. } => Some(line as usize),
-                Scroll::Center(..) => None,
-            };
-            let mut centers = [None; 2];
-            ui.vertical_centered(|ui| {
-                ui.spacing_mut().item_spacing.y = (font_size * 0.48).round_ui();
-                ui.add_space(padding);
-                for (index, lyric) in lyrics.iter().enumerate() {
-                    let active = active_line == Some(index);
-                    let value = if lyric.text.is_empty() {
-                        " "
-                    } else {
-                        lyric.text.as_str()
-                    };
-                    let text = RichText::new(value).size(font_size).color(if active {
-                        colors.highlight
-                    } else {
-                        colors.text
+            let padding = padding.round_ui();
+            // The caller scopes this UI to detail_version. Retain one layout per viewport.
+            let key = Id::new(("lyric-layout", ui.ctx().viewport_id()));
+            let track = ui.id();
+            let width = ui.available_width();
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            let cached = ui
+                .data(|d| d.get_temp::<std::sync::Arc<LyricLayout>>(key))
+                .filter(|layout| {
+                    layout.track == track
+                        && layout.width == width
+                        && layout.font_size == font_size
+                        && layout.pixels_per_point == pixels_per_point
+                        && layout.rows.len() == lyrics.len()
+                });
+            let layout = ui
+                .vertical_centered(|ui| {
+                    let spacing = (font_size * 0.48).round_ui();
+                    ui.spacing_mut().item_spacing.y = spacing;
+                    let visible = cached.as_ref().map_or(0..lyrics.len(), |layout| {
+                        layout.visible(viewport.top() - padding, viewport.bottom() - padding)
                     });
-                    let label = ui.add(
-                        Label::new(if active { text.strong() } else { text })
-                            .halign(Align::Center)
-                            .wrap()
-                            .selectable(false),
-                    );
-                    if let Scroll::Center(Some(center), animation) = scroll
-                        && center == index
-                    {
-                        label.scroll_to_me_animation(Some(Align::Center), animation);
-                        ui.ctx().request_repaint();
+                    let skip = cached
+                        .as_ref()
+                        .and_then(|l| l.rows.get(visible.start))
+                        .map_or(0., |r| r.min);
+                    ui.add_space(padding + skip);
+                    let mut rows = Vec::new();
+                    for index in visible {
+                        let lyric = &lyrics[index];
+                        let active = active_line == Some(index);
+                        let value = if lyric.text.is_empty() {
+                            " "
+                        } else {
+                            lyric.text.as_str()
+                        };
+                        let text = RichText::new(value).size(font_size).color(if active {
+                            colors.highlight
+                        } else {
+                            colors.text
+                        });
+                        let label = ui.add(
+                            Label::new(if active { text.strong() } else { text })
+                                .halign(Align::Center)
+                                .wrap()
+                                .selectable(false),
+                        );
+                        if cached.is_none() {
+                            rows.push(egui::Rangef::new(
+                                label.rect.top() - origin - padding,
+                                label.rect.bottom() - origin - padding,
+                            ));
+                        }
                     }
-                    if let Some(row) = relative_line
-                        && let Some(slot) = index
-                            .checked_sub(row)
-                            .and_then(|index| centers.get_mut(index))
-                    {
-                        *slot = Some(label.rect.center().y);
+                    let layout = cached.unwrap_or_else(|| {
+                        let layout = std::sync::Arc::new(LyricLayout {
+                            track,
+                            width,
+                            font_size,
+                            pixels_per_point,
+                            rows,
+                        });
+                        ui.data_mut(|d| d.insert_temp(key, layout.clone()));
+                        layout
+                    });
+                    if let Some(last) = layout.rows.last() {
+                        ui.set_min_height(padding * 2. + last.max + spacing);
                     }
-                }
-                ui.add_space(padding);
-            });
+                    layout
+                })
+                .inner;
+            if let Scroll::Center(Some(center), animation) = scroll
+                && let Some(row) = layout.rows.get(center)
+            {
+                let mut rect = ui.max_rect();
+                rect.min.y = origin + padding + row.min;
+                rect.max.y = origin + padding + row.max;
+                ui.scroll_to_rect_animation(rect, Some(Align::Center), animation);
+                ui.ctx().request_repaint();
+            }
             let Scroll::Relative { line, reference } = scroll else {
                 return None;
             };
-            let first = centers[0]?;
-            let center = egui::lerp(first..=centers[1].unwrap_or(first), line.fract());
-            let estimate = (center - origin - viewport.height() * 0.5).max(0.0);
+            let index = line as usize;
+            let first = layout.rows.get(index)?.center();
+            let next = layout.rows.get(index + 1).map_or(first, |row| row.center());
+            let center = egui::lerp(first..=next, line.fract());
+            let estimate = (padding + center - viewport.height() * 0.5).max(0.0);
             if !ui.is_sizing_pass() {
                 // Move the current scroll offset by the change in the estimate.
                 // The scroll area's own wheel and drag handling supply any manual offset.
@@ -473,7 +653,376 @@ fn lyrics_view(
 
 #[cfg(test)]
 mod tests {
+    use super::super::appearance::Palette;
     use super::*;
+    use egui::{Pos2, Rect, Shape};
+
+    fn test_overlay(
+        ctx: &Context,
+        title: &str,
+        fullscreen: bool,
+        stage: Stage,
+        body: impl FnOnce(&mut Ui),
+    ) -> egui::ModalResponse<Action> {
+        overlay(ctx, fullscreen, stage, |ui| {
+            let action = header(ui, title, fullscreen, Mode::Auto, None, |ui| {
+                for i in 0..6 {
+                    if i == 4 {
+                        ui.add(egui::Separator::default().spacing(6.0));
+                    }
+                    ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
+                }
+                ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+            });
+            body(ui);
+            action
+        })
+    }
+
+    #[test]
+    fn temporary_theme_preserves_settings_and_resets_on_close() {
+        let ctx = Context::default();
+        for mode in [
+            Mode::Auto,
+            Mode::Random,
+            Mode::Procedural,
+            Mode::Fixed(Theme::Folk),
+        ] {
+            let saved = Settings {
+                mode,
+                intensity: 72,
+                bass: 135,
+                detached: false,
+                gentle: true,
+            };
+            let mut karaoke = Karaoke::default();
+            karaoke.open();
+            let original = karaoke.selection.select("jazz", 1, mode);
+            karaoke.handle(&ctx, Action::Ambience(Some(Theme::Rock)), false);
+            let active = karaoke.effective_settings(saved);
+            assert_eq!(
+                active,
+                Settings {
+                    mode: Mode::Fixed(Theme::Rock),
+                    ..saved
+                }
+            );
+            assert_eq!(
+                karaoke.selection.select("jazz", 1, active.mode).main,
+                Some(Theme::Rock)
+            );
+            karaoke.handle(&ctx, Action::Ambience(None), false);
+            assert_eq!(karaoke.effective_settings(saved), saved);
+            assert_eq!(karaoke.selection.select("jazz", 1, mode), original);
+            karaoke.handle(&ctx, Action::Ambience(Some(Theme::Pop)), false);
+            karaoke.handle(&ctx, Action::Fullscreen, false);
+            assert_eq!(
+                karaoke.effective_settings(saved).mode,
+                Mode::Fixed(Theme::Pop)
+            );
+            karaoke.toggle(&ctx, true);
+            karaoke.open();
+            assert_eq!(karaoke.effective_settings(saved), saved);
+        }
+    }
+
+    #[test]
+    fn ambience_menu_lists_every_theme_and_returns_to_configuration() {
+        for fullscreen in [false, true] {
+            let ctx = Context::default();
+            let mut karaoke = Karaoke::default();
+            karaoke.open();
+            let frame = |karaoke: &mut Karaoke, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 560.))),
+                        ..Default::default()
+                    },
+                    |_| {
+                        let modal = overlay(&ctx, fullscreen, Stage::default(), |ui| {
+                            header(
+                                ui,
+                                "Rumby",
+                                fullscreen,
+                                Mode::Procedural,
+                                karaoke.temporary_theme,
+                                |_| {},
+                            )
+                        });
+                        assert!(!modal.should_close());
+                        karaoke.handle(&ctx, modal.inner, fullscreen);
+                    },
+                )
+            };
+            let click = |karaoke: &mut Karaoke, pos| {
+                frame(karaoke, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(
+                        karaoke,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+                frame(karaoke, vec![]);
+                frame(karaoke, vec![])
+            };
+            let text_center = |out: &egui::FullOutput, label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t)
+                            if t.galley.text() == label
+                                && s.clip_rect.contains(t.visual_bounding_rect().center()) =>
+                        {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label}"))
+            };
+            frame(&mut karaoke, vec![]);
+            let out = frame(&mut karaoke, vec![]);
+            let icon = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Circle(c) if c.radius == 10.5 => Some(c.center),
+                    _ => None,
+                })
+                .unwrap();
+            let menu = click(&mut karaoke, icon);
+            for theme in Theme::ALL {
+                text_center(&menu, theme.label());
+            }
+            let choice = text_center(&menu, Theme::Cinema.label());
+            click(&mut karaoke, choice);
+            assert_eq!(karaoke.temporary_theme, Some(Theme::Cinema));
+            assert!(!egui::Popup::is_any_open(&ctx));
+            let menu = click(&mut karaoke, icon);
+            let saved = format!(
+                "{} · {}",
+                tr("Selon la configuration"),
+                tr("Sans image de fond")
+            );
+            click(&mut karaoke, text_center(&menu, &saved));
+            assert_eq!(karaoke.temporary_theme, None);
+            assert!(karaoke.open);
+        }
+    }
+
+    #[test]
+    fn cursor_hides_after_one_second_and_returns_on_motion() {
+        let ctx = Context::default();
+        for fullscreen in [false, true] {
+            let mut karaoke = Karaoke::default();
+            karaoke.open();
+            let mut draw = |time, events, action| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |_| {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        karaoke.handle(&ctx, action, fullscreen);
+                    },
+                )
+                .platform_output
+                .cursor_icon
+            };
+            let t = if fullscreen { 10.0 } else { 0.0 };
+            use egui::CursorIcon::{None as Hidden, PointingHand};
+            assert_eq!(draw(t, vec![], Action::None), PointingHand);
+            assert_eq!(draw(t + 0.99, vec![], Action::None), PointingHand);
+            assert_eq!(draw(t + 1.0, vec![], Action::None), Hidden);
+            assert_eq!(
+                draw(
+                    t + 2.0,
+                    vec![egui::Event::PointerMoved(egui::pos2(14.0, 25.0))],
+                    Action::None
+                ),
+                PointingHand
+            );
+            assert_eq!(draw(t + 3.0, vec![], Action::None), Hidden);
+            assert_eq!(draw(t + 3.1, vec![], Action::Close), PointingHand);
+        }
+    }
+
+    #[test]
+    fn karaoke_is_dark_without_changing_the_player_theme() {
+        use super::super::appearance::{self, SystemPalettes, Theme};
+        let system = SystemPalettes::default();
+        for theme in Theme::ALL {
+            let ctx = Context::default();
+            let player = theme.palette(&system);
+            appearance::apply(&ctx, player);
+            for fullscreen in [false, true] {
+                let _ = ctx.run_ui(Default::default(), |root| {
+                    test_overlay(&ctx, "Titre", fullscreen, Stage::default(), |ui| {
+                        let colors = palette(ui);
+                        assert!(ui.visuals().dark_mode && colors.dark);
+                        assert_eq!(ui.visuals().window_fill(), colors.panel);
+                        if player.dark {
+                            assert_eq!(colors, player);
+                        } else {
+                            assert_ne!(colors.accent, Palette::RUMBY.accent);
+                        }
+                    });
+                    assert_eq!(palette(root), player);
+                    assert_eq!(root.visuals().dark_mode, player.dark);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn stage_fits_the_viewport_and_restores_the_window_frame() {
+        let ctx = Context::default();
+        for (fullscreen, width, height) in [
+            (false, 900.0, 560.0),
+            (true, 1920.0, 1080.0),
+            (true, 1365.0, 767.0),
+            (true, 1024., 768.),
+            (true, 2560., 1080.),
+            (false, 2560., 1080.),
+            (false, 900., 1200.),
+            (false, 900.0, 560.0),
+        ] {
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height));
+            let draw = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        predicted_dt: 0.1,
+                        ..Default::default()
+                    },
+                    |_| {
+                        test_overlay(&ctx, "Titre", fullscreen, Stage::default(), |_| {});
+                    },
+                )
+            };
+            draw();
+            let output = draw();
+            let bounds = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) if m.vertices.len() > 100 => Some(s.clip_rect),
+                    _ => None,
+                })
+                .unwrap();
+            let scale = if fullscreen { 1. } else { 0.88 };
+            assert!(screen.contains_rect(bounds));
+            assert!(bounds.center().distance(screen.center()) < 0.01);
+            assert!((bounds.aspect_ratio() - 16. / 9.).abs() < 0.0001);
+            assert!(
+                (bounds.width() - width * scale).abs() < 0.01
+                    || (bounds.height() - height * scale).abs() < 0.01
+            );
+            if fullscreen {
+                assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+                    Shape::Rect(r) if r.rect == screen && r.fill == Color32::BLACK)));
+            }
+        }
+    }
+
+    #[test]
+    fn waveform_between_meters_seeks_both_ways() {
+        let ctx = Context::default();
+        for fullscreen in [false, true] {
+            let frame = |position: &mut f64, events| {
+                let mut slider = Rect::NOTHING;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(900.0, 560.0),
+                        )),
+                        events,
+                        predicted_dt: 0.1,
+                        ..Default::default()
+                    },
+                    |_| {
+                        test_overlay(&ctx, "Titre", fullscreen, Stage::default(), |ui| {
+                            meters::with_timeline(ui, [0.0; 2], |ui| {
+                                slider = super::super::view::timeline(
+                                    ui,
+                                    position,
+                                    200.0,
+                                    true,
+                                    &[0.5, 1.0, 0.75],
+                                )
+                                .rect;
+                            });
+                        });
+                    },
+                );
+                (output, slider)
+            };
+            let mut position = 100.0;
+            frame(&mut position, vec![]);
+            let (output, slider) = frame(&mut position, vec![]);
+            let bezels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r)
+                        if r.rect.size() == egui::vec2(108.0, 52.0)
+                            && s.clip_rect.contains_rect(r.rect) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bezels.len(), 2);
+            assert!(bezels[0].right() < slider.left() && slider.right() < bezels[1].left());
+            for bezel in bezels {
+                assert!((bezel.center().y - slider.center().y).abs() <= 1.0);
+            }
+            assert_eq!(slider.height(), 38.0);
+            let wave = output.shapes.iter().filter(|s| {
+                matches!(&s.shape,
+                    Shape::LineSegment {stroke, ..} if stroke.color == Palette::RUMBY.waveform
+                )
+            });
+            assert_eq!(wave.count(), 3);
+            let click = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for fraction in [0.75, 0.25] {
+                let pos = egui::pos2(egui::lerp(slider.x_range(), fraction), slider.center().y);
+                frame(
+                    &mut position,
+                    vec![egui::Event::PointerMoved(pos), click(pos, true)],
+                );
+                frame(&mut position, vec![click(pos, false)]);
+                assert!(
+                    (position - 200.0 * f64::from(fraction)).abs() < 3.0,
+                    "{position}"
+                );
+            }
+            let start = slider.center();
+            let end = slider.right_center() - egui::vec2(12.0, 0.0);
+            frame(
+                &mut position,
+                vec![egui::Event::PointerMoved(start), click(start, true)],
+            );
+            frame(&mut position, vec![egui::Event::PointerMoved(end)]);
+            assert!(position > 190.0);
+            frame(&mut position, vec![click(end, false)]);
+            assert!(position > 190.0);
+        }
+    }
 
     #[test]
     fn karaoke_fullscreen_button_changes_the_root_viewport_and_restores_it_on_close() {
@@ -488,7 +1037,8 @@ mod tests {
                     ..Default::default()
                 },
                 |_| {
-                    let modal = overlay(&ctx, "Titre testé", fullscreen, Stage::default(), |_| {});
+                    let modal =
+                        test_overlay(&ctx, "Titre testé", fullscreen, Stage::default(), |_| {});
                     let action = if modal.should_close() {
                         Action::Close
                     } else {
@@ -500,16 +1050,21 @@ mod tests {
         };
         frame(&mut karaoke, false, vec![]);
         let shown = frame(&mut karaoke, false, vec![]);
-        let button = shown
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                Shape::Text(text) if text.galley.text() == "Plein écran" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap();
+        let corners = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Path(path) if path.points.len() == 3 && !path.closed => {
+                        Some(path.points[1])
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let bounds = Rect::from_points(&corners(&shown));
+        assert_eq!(bounds.size(), Vec2::splat(16.0));
+        let button = bounds.center();
         let click = |pressed| egui::Event::PointerButton {
             pos: button,
             button: egui::PointerButton::Primary,
@@ -526,9 +1081,7 @@ mod tests {
         assert!(command(entered, true));
         assert!(karaoke.open);
         let shown = frame(&mut karaoke, true, vec![]);
-        assert!(shown.shapes.iter().any(|shape| matches!(
-            &shape.shape, Shape::Text(text) if text.galley.text() == "Quitter le plein écran"
-        )));
+        assert_eq!(Rect::from_points(&corners(&shown)).size(), Vec2::splat(6.0));
         let closed = frame(
             &mut karaoke,
             true,
@@ -542,6 +1095,29 @@ mod tests {
         );
         assert!(command(closed, false));
         assert!(!karaoke.open);
+    }
+
+    #[test]
+    fn entry_light_guides_starts_and_reprises_only() {
+        let lyrics = [4.0, 7.0, 18.0].map(|time| Lyric {
+            time: Some(time),
+            text: "Chant".into(),
+        });
+        assert_eq!(entry_signal(&lyrics, 2.5), 0.5);
+        assert_eq!(entry_signal(&lyrics, 4.0), 1.0);
+        assert_eq!(entry_signal(&lyrics, 6.0), 0.0);
+        assert_eq!(entry_signal(&lyrics, 17.0), 1.0 - 1.0 / 3.0);
+        assert_eq!(entry_signal(&lyrics, 19.0), 0.0);
+        assert_eq!(
+            entry_signal(
+                &[Lyric {
+                    time: None,
+                    text: "Libre".into()
+                }],
+                0.0
+            ),
+            0.0
+        );
     }
 
     #[test]
@@ -600,6 +1176,7 @@ mod tests {
         for (width, height, expected) in [
             (1280.0, 720.0, 41.0 * 2.0 / 3.0),
             (1920.0, 1080.0, 41.0),
+            (2560.0, 1080.0, 41.0),
             (2560.0, 1440.0, 41.0 * 4.0 / 3.0),
             (3840.0, 2160.0, 82.0),
         ] {
@@ -633,6 +1210,57 @@ mod tests {
                 "{width}: {size} au lieu de {expected}"
             );
         }
+    }
+
+    #[test]
+    fn long_lyrics_reuse_wrapped_rows_and_seek_outside_the_viewport() {
+        let ctx = Context::default();
+        let lyrics: Vec<_> = (0..1000)
+            .map(|i| Lyric {
+                time: Some(i as f64),
+                text: if i % 3 == 0 {
+                    "Quelques mots à chanter ensemble ".repeat(7)
+                } else {
+                    format!("Vers {i}")
+                },
+            })
+            .collect();
+        let frame = |width, center| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 420.))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                lyrics_view(
+                    ui,
+                    &lyrics,
+                    Some(901),
+                    Scroll::Center(center, ScrollAnimation::none()),
+                );
+            })
+        };
+        let key = Id::new(("lyric-layout", ctx.viewport_id()));
+        let layout = || ctx.data(|d| d.get_temp::<std::sync::Arc<LyricLayout>>(key).unwrap());
+        frame(800., None);
+        let before = layout();
+        assert!(before.rows[0].span() > before.rows[1].span());
+        frame(800., Some(901));
+        let out = frame(800., None);
+        assert!(std::sync::Arc::ptr_eq(&before, &layout()));
+        let target = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == "Vers 901" => {
+                    Some(t.visual_bounding_rect().center().y)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((target - 210.).abs() < 5., "{target}");
+        assert!(before.visible(target - 210., target + 210.).len() < 32);
+        frame(650., Some(901));
+        assert!(!std::sync::Arc::ptr_eq(&before, &layout()));
     }
 
     #[test]
@@ -716,25 +1344,22 @@ mod tests {
                     ..Default::default()
                 },
                 |_| {
-                    let modal = overlay(
-                        &ctx,
-                        "Titre testé",
-                        false,
-                        Stage {
-                            progress: Some(0.42),
-                            ..Default::default()
-                        },
-                        |ui| {
-                            let output = lyrics_view(
-                                ui,
-                                &lyrics,
-                                active,
-                                Scroll::Center(center, ScrollAnimation::none()),
-                            );
-                            assert!(output.inner_rect.height() > 360.0);
-                            offset = output.state.offset.y;
-                        },
-                    );
+                    let modal = test_overlay(&ctx, "Titre testé", false, Stage::default(), |ui| {
+                        meters::with_timeline(ui, [0.0; 2], |ui| {
+                            super::super::view::timeline(ui, &mut 42.0, 100.0, true, &[]);
+                        });
+                        ui.add_space(8.0);
+                        let output = lyrics_view(
+                            ui,
+                            &lyrics,
+                            active,
+                            Scroll::Center(center, ScrollAnimation::none()),
+                        );
+                        assert!(output.inner_rect.height() > 265.0);
+                        // The lyrics can overlap both light rigs, even when scrolling.
+                        assert!((output.inner_rect.width() - (900.0 * 0.88 - 44.0)).abs() < 1.0);
+                        offset = output.state.offset.y;
+                    });
                     closed = modal.should_close();
                 },
             )
@@ -805,10 +1430,14 @@ mod tests {
             .iter()
             .filter(|shape| matches!(shape.shape, Shape::Mesh(_)))
             .collect();
-        assert_eq!(meshes.len(), 3);
+        // Backdrop, foreground lights and two analog meter faces.
+        assert_eq!(meshes.len(), 4);
         let fill_bounds = pane.rect.shrink(pane.stroke.width);
+        let stage = Rect::from_center_size(window.center(), stage_size(window.size()) * 0.88);
+        assert!(stage.center().distance(fill_bounds.center()) < 1.);
+        assert!((stage.size() - fill_bounds.size()).length() < 1.);
         assert_eq!(meshes.iter().filter(|shape| matches!(
-            &shape.shape, Shape::Mesh(mesh) if mesh.vertices.len() > 30 && shape.clip_rect == fill_bounds
+            &shape.shape, Shape::Mesh(mesh) if mesh.vertices.len() > 30 && shape.clip_rect == stage
         )).count(), 2);
 
         frame(Some(27), Some(27), vec![]);

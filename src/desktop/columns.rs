@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -34,15 +35,15 @@ impl Column {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Position => "Position",
-            Self::TrackNumber => "N° de piste",
-            Self::DiscNumber => "N° de disque",
-            Self::Title => "Titre",
-            Self::Artist => "Artiste",
-            Self::Album => "Album",
-            Self::Genre => "Genre",
-            Self::Year => "Année",
-            Self::Duration => "Durée",
+            Self::Position => tr("Position"),
+            Self::TrackNumber => tr("N° de piste"),
+            Self::DiscNumber => tr("N° de disque"),
+            Self::Title => tr("Titre"),
+            Self::Artist => tr("Artiste"),
+            Self::Album => tr("Album"),
+            Self::Genre => tr("Genre"),
+            Self::Year => tr("Année"),
+            Self::Duration => tr("Durée"),
         }
     }
 
@@ -69,8 +70,8 @@ pub(super) enum ArtistAlbumOrder {
 impl ArtistAlbumOrder {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Nom",
-            Self::Year => "Année",
+            Self::Name => tr("Nom"),
+            Self::Year => tr("Année"),
         }
     }
 

@@ -12,6 +12,11 @@ pub(super) struct BufferedPcm {
 }
 
 impl BufferedPcm {
+    #[cfg(feature = "desktop")]
+    pub(super) fn is_empty(&self) -> bool {
+        self.current.get_ref().is_empty()
+    }
+
     pub(super) fn new(
         mut decoded: impl Read + Send + 'static,
         rate: u32,

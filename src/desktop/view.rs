@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::fmt::Display;
 
 use eframe::egui::{
@@ -14,7 +15,7 @@ use super::library::{Artwork, Item, Track, TrackSource};
 use super::mcp_export::{Kind as McpExport, Status as McpExportStatus};
 use super::playlist_edit::{Action as MediaChoice, Dialog, Edit, Media};
 use super::preferences::NavigationSection;
-use super::{Desktop, LibraryView, Listing, RepeatMode, Slot, Tab, khz};
+use super::{Desktop, LibraryView, Listing, RepeatMode, SettingsPage, Slot, Tab, khz};
 
 pub(super) const PLAYBACK_PADDING: i8 = 9;
 
@@ -69,9 +70,9 @@ fn library_header(ui: &mut Ui, page: LibraryPage) -> Option<LibraryNavigation> {
     if let LibraryPage::Collection(current) = page {
         let mut selected = None;
         for (view, label) in [
-            (LibraryView::Tracks, "Titres"),
-            (LibraryView::Artists, "Artistes"),
-            (LibraryView::Albums, "Albums"),
+            (LibraryView::Tracks, tr("Titres")),
+            (LibraryView::Artists, tr("Artistes")),
+            (LibraryView::Albums, tr("Albums")),
         ] {
             if ui.selectable_label(current == view, label).clicked() && current != view {
                 selected = Some(LibraryNavigation::Tab(view));
@@ -82,22 +83,22 @@ fn library_header(ui: &mut Ui, page: LibraryPage) -> Option<LibraryNavigation> {
 
     let compact =
         matches!(page, LibraryPage::Artist { tracks: false, .. }) && ui.available_width() < 340.0;
-    let back = back_button(ui, BACK_TO_LIBRARY, compact)
+    let back = back_button(ui, tr(BACK_TO_LIBRARY), compact)
         .clicked()
         .then_some(LibraryNavigation::Library);
     let selected = match page {
-        LibraryPage::ArtistAlbum => back_button(ui, BACK_TO_ARTIST, false)
+        LibraryPage::ArtistAlbum => back_button(ui, tr(BACK_TO_ARTIST), false)
             .clicked()
             .then_some(LibraryNavigation::Artist),
         LibraryPage::Artist { tracks, mut order } => {
             let mut show_tracks = tracks;
-            ui.selectable_value(&mut show_tracks, false, "Albums");
-            ui.selectable_value(&mut show_tracks, true, "Titres");
+            ui.selectable_value(&mut show_tracks, false, tr("Albums"));
+            ui.selectable_value(&mut show_tracks, true, tr("Titres"));
             let mut selected =
                 (show_tracks != tracks).then_some(LibraryNavigation::ArtistTracks(show_tracks));
             if !show_tracks {
                 let previous = order;
-                ui.label("Tri");
+                ui.label(tr("Tri"));
                 ComboBox::from_id_salt("artist-album-sort")
                     .width(68.0)
                     .selected_text(order.label())
@@ -144,7 +145,7 @@ fn back_button(ui: &mut Ui, label: &str, compact: bool) -> egui::Response {
 fn filter_options<T: Clone + Display>(ui: &mut Ui, filter: Filter, values: &[T]) -> Option<T> {
     ui.menu_button(filter.label(), |ui| {
         if values.is_empty() {
-            ui.label(muted(ui, "Aucune valeur."));
+            ui.label(muted(ui, tr("Aucune valeur.")));
             return None;
         }
         ScrollArea::vertical()
@@ -170,16 +171,16 @@ fn filter_options<T: Clone + Display>(ui: &mut Ui, filter: Filter, values: &[T])
     .flatten()
 }
 
-fn surface(color: Color32, margin: i8) -> Frame {
+pub(super) fn surface(color: Color32, margin: i8) -> Frame {
     Frame::new().fill(color).inner_margin(Margin::same(margin))
 }
 
-fn accent(ui: &Ui, text: impl Into<String>) -> Button<'static> {
+pub(super) fn accent(ui: &Ui, text: impl Into<String>) -> Button<'static> {
     let colors = palette(ui);
     Button::new(RichText::new(text).strong().color(colors.on_accent)).fill(colors.accent)
 }
 
-fn direct_edit(ui: &mut Ui, edit: TextEdit<'_>, width: f32) -> egui::Response {
+pub(super) fn direct_edit(ui: &mut Ui, edit: TextEdit<'_>, width: f32) -> egui::Response {
     let response = ui.add(edit.desired_width(width));
     if response.has_focus() {
         // Direct text keeps KDE Wayland from stalling after the first key (egui #7485).
@@ -224,9 +225,13 @@ fn search_field(
                         egui::Sense::hover()
                     },
                 )
-                .on_hover_text("Effacer la recherche");
+                .on_hover_text(tr("Effacer la recherche"));
             clear.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Effacer la recherche")
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    enabled,
+                    tr("Effacer la recherche"),
+                )
             });
 
             let visuals = ui.visuals();
@@ -283,6 +288,7 @@ fn search_field(
     .inner
 }
 
+#[cfg(test)]
 fn connection_field(ui: &mut Ui, edit: TextEdit<'_>) {
     direct_edit(ui, edit, 350.0);
 }
@@ -291,11 +297,46 @@ fn muted(ui: &Ui, text: impl Into<String>) -> RichText {
     RichText::new(text).color(palette(ui).muted)
 }
 
+fn editing_text(ctx: &Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
+}
+
+fn player_keys(ctx: &Context) -> Vec<egui::Key> {
+    use egui::Key;
+    let mut keys = Vec::new();
+    if editing_text(ctx) || egui::Popup::is_any_open(ctx) {
+        return keys;
+    }
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+                && modifiers.is_none()
+                && matches!(
+                    key,
+                    Key::Space | Key::PageUp | Key::PageDown | Key::F | Key::K
+                )
+            {
+                if !repeat {
+                    keys.push(*key);
+                }
+                return false;
+            }
+            true
+        });
+    });
+    keys
+}
+
 fn delete_pressed(ui: &Ui) -> bool {
     ui.is_enabled()
-        && ui
-            .memory(|memory| memory.focused())
-            .is_none_or(|id| TextEdit::load_state(ui.ctx(), id).is_none())
+        && !editing_text(ui.ctx())
         && ui.input_mut(|input| {
             input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
         })
@@ -325,7 +366,7 @@ fn time(seconds: f64) -> String {
     }
 }
 
-fn timeline(
+pub(super) fn timeline(
     ui: &mut Ui,
     position: &mut f64,
     duration: f64,
@@ -368,11 +409,16 @@ fn timeline(
 
 impl Desktop {
     pub fn show(&mut self, ui: &mut Ui) {
+        self.sync_personal_playlists(ui.ctx());
         let colors = palette(ui);
         let ctx = ui.ctx().clone();
-        if self.settings_open {
+        if self.settings_open || self.info_page.is_some() {
             ui.disable();
             ui.set_opacity(1.0);
+        }
+        if self.interface.mini_player {
+            self.mini_player(ui);
+            return;
         }
         Panel::top("toolbar")
             .resizable(false)
@@ -417,8 +463,16 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(surface(colors.background, 10))
             .show_inside(ui, |ui| self.content(ui, &ctx));
+
         self.show_playlist_dialog(&ctx);
-        self.show_karaoke(&ctx);
+        if !self.interface.karaoke.detached {
+            self.show_karaoke(&ctx);
+        }
+        if let Some(page) = &mut self.info_page
+            && page.show(&ctx, &self.app_icon)
+        {
+            self.info_page = None;
+        }
         self.update_selection(&ctx);
     }
 
@@ -429,9 +483,9 @@ impl Desktop {
             ui.add_space(12.0);
             ui.spacing_mut().button_padding.x = 8.0;
             for (tab, name) in [
-                (Tab::Library, "Bibliothèque"),
-                (Tab::Playlists, "Playlists"),
-                (Tab::Queue, "File d’attente"),
+                (Tab::Library, tr("Bibliothèque")),
+                (Tab::Playlists, tr("Playlists")),
+                (Tab::Queue, tr("File d’attente")),
             ] {
                 if ui
                     .add(Button::new(name).selected(self.tab == tab))
@@ -440,8 +494,24 @@ impl Desktop {
                     self.show_tab(tab);
                 }
             }
+            if self.playback.running() && !self.playback.playing() {
+                ui.add(egui::Spinner::new().size(14.0));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Réglages").clicked() {
+                super::help::buttons(ui, &mut self.info_page);
+                if icon_button(
+                    ui,
+                    Icon::Mini,
+                    tr("Mini-lecteur"),
+                    true,
+                    false,
+                    IconButtonStyle::Plain,
+                )
+                .clicked()
+                {
+                    self.set_mini_player(ctx, true);
+                }
+                if ui.button(tr("Réglages")).clicked() {
                     self.open_settings(ctx);
                 }
                 ui.separator();
@@ -450,8 +520,14 @@ impl Desktop {
                     (Tab::Library, LibraryView::Albums) => Some(LibraryView::Albums),
                     _ => None,
                 };
-                let enabled = self.server.is_some() || self.catalog.is_some();
-                if grid.is_none() && ui.add_enabled(enabled, Button::new("Rechercher")).clicked() {
+                let enabled = self.server.is_some()
+                    || self.library_catalog().is_some()
+                    || self.tab == Tab::Playlists && self.playlist.is_some();
+                if grid.is_none()
+                    && ui
+                        .add_enabled(enabled, Button::new(tr("Rechercher")))
+                        .clicked()
+                {
                     self.submit_search(ctx);
                 }
                 let width = (ui.available_width() - 4.0).clamp(65.0, 250.0);
@@ -459,25 +535,25 @@ impl Desktop {
                     Some(LibraryView::Artists) => (
                         &mut self.artist_search,
                         "rumby_artist_grid_search",
-                        "Chercher un artiste…",
+                        tr("Chercher un artiste…"),
                         false,
                     ),
                     Some(LibraryView::Albums) => (
                         &mut self.album_search,
                         "rumby_album_grid_search",
-                        "Chercher un album…",
+                        tr("Chercher un album…"),
                         false,
                     ),
                     _ if self.tab == Tab::Playlists && self.playlist.is_some() => (
                         &mut self.playlist_search_input,
                         "rumby_playlist_search",
-                        "Chercher dans la playlist…",
+                        tr("Chercher dans la playlist…"),
                         !self.playlist_filters.search.is_empty(),
                     ),
                     _ => (
                         &mut self.search_input,
                         "rumby_search",
-                        "Titre, artiste ou album…",
+                        tr("Titre, artiste ou album…"),
                         !self.search.is_empty(),
                     ),
                 };
@@ -531,11 +607,11 @@ impl Desktop {
 
     fn navigation(&mut self, ui: &mut Ui, ctx: &Context) {
         if self.tab == Tab::Playlists {
-            ui.label(RichText::new("Playlists").strong());
+            ui.label(RichText::new(tr("Playlists")).strong());
             match nav_list(
                 ui,
                 Slot::Playlists,
-                "Toutes les playlists",
+                tr("Toutes les playlists"),
                 self.listing(Slot::Playlists),
                 self.playlist.as_ref(),
                 "",
@@ -543,6 +619,7 @@ impl Desktop {
                 None,
             ) {
                 Pick::All => {
+                    self.listening.close_editor();
                     self.playlist = None;
                     self.selection.clear();
                     self.pending_playlist = None;
@@ -559,11 +636,11 @@ impl Desktop {
         let header = 28.0;
         ui.spacing_mut().item_spacing.y = 0.0;
         let sections = [
-            (NavigationSection::Artists, "Artistes"),
-            (NavigationSection::Albums, "Albums"),
-            (NavigationSection::Genres, "Genres"),
-            (NavigationSection::Years, "Années"),
-            (NavigationSection::Quality, "Qualité"),
+            (NavigationSection::Artists, tr("Artistes")),
+            (NavigationSection::Albums, tr("Albums")),
+            (NavigationSection::Genres, tr("Genres")),
+            (NavigationSection::Years, tr("Années")),
+            (NavigationSection::Quality, tr("Qualité")),
         ];
         let count = self.interface.navigation_sections.len();
         let extra = (available - sections.len() as f32 * header).max(0.0);
@@ -587,7 +664,9 @@ impl Desktop {
                             self.interface.navigation_sections.insert(section);
                         }
                         self.interface_changed(ctx);
-                        if section == NavigationSection::Quality && !open && self.catalog.is_none()
+                        if section == NavigationSection::Quality
+                            && !open
+                            && self.library_catalog().is_none()
                         {
                             let tracks = self.listing(Slot::Tracks);
                             if tracks.more || tracks.loading {
@@ -608,14 +687,14 @@ impl Desktop {
                                 ui,
                                 &mut self.artist_search,
                                 "rumby_artist_search",
-                                "Chercher un artiste…",
+                                tr("Chercher un artiste…"),
                                 ui.available_width(),
                                 false,
                             );
                             match nav_list(
                                 ui,
                                 Slot::Artists,
-                                "Tous les artistes",
+                                tr("Tous les artistes"),
                                 self.listing(Slot::Artists),
                                 self.artist.as_ref(),
                                 &self.artist_search,
@@ -634,14 +713,14 @@ impl Desktop {
                                 ui,
                                 &mut self.album_search,
                                 "rumby_album_search",
-                                "Chercher un album…",
+                                tr("Chercher un album…"),
                                 ui.available_width(),
                                 false,
                             );
                             match nav_list(
                                 ui,
                                 Slot::Albums,
-                                "Tous les albums",
+                                tr("Tous les albums"),
                                 &self.listings[Slot::Albums as usize],
                                 self.album.as_ref(),
                                 &self.album_search,
@@ -662,7 +741,7 @@ impl Desktop {
                             if let Some(selected) = facet_list(
                                 ui,
                                 "genres",
-                                "Tous les genres",
+                                tr("Tous les genres"),
                                 &self.genres,
                                 self.genre.as_ref(),
                                 |genre| genre.clone(),
@@ -678,7 +757,7 @@ impl Desktop {
                             if let Some(selected) = facet_list(
                                 ui,
                                 "années",
-                                "Toutes les années",
+                                tr("Toutes les années"),
                                 &self.years,
                                 self.year.as_ref(),
                                 u32::to_string,
@@ -740,21 +819,12 @@ impl Desktop {
             _ => total,
         };
         let (singular, plural) = match slot {
-            Slot::Artists => ("artiste", "artistes"),
-            Slot::Albums => ("album", "albums"),
-            _ => ("titre", "titres"),
+            Slot::Artists => (tr("artiste"), tr("artistes")),
+            Slot::Albums => (tr("album"), tr("albums")),
+            _ => (tr("titre"), tr("titres")),
         };
         let noun = if count == 1 { singular } else { plural };
         Some(format!("{count} {noun}"))
-    }
-
-    fn sync_button(&mut self, ui: &mut Ui, ctx: &Context) {
-        if self.server.is_some()
-            && self.sync_cancel.is_none()
-            && ui.small_button("Synchroniser").clicked()
-        {
-            self.start_sync(ctx);
-        }
     }
 
     fn content(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -803,11 +873,6 @@ impl Desktop {
                         ui.add(Label::new(muted(ui, &count)).truncate())
                             .on_hover_text(count);
                     }
-                    self.sync_button(ui, ctx);
-                    if let Some(note) = &self.sync_note {
-                        ui.add(Label::new(muted(ui, note)).truncate())
-                            .on_hover_text(note);
-                    }
                 });
             });
             ui.separator();
@@ -815,7 +880,7 @@ impl Desktop {
         let (title, slot) = if self.tab == Tab::Playlists {
             self.playlist
                 .as_ref()
-                .map_or((Some("Playlists"), Slot::Playlists), |item| {
+                .map_or((Some(tr("Playlists")), Slot::Playlists), |item| {
                     (Some(item.name.as_str()), Slot::PlaylistTracks)
                 })
         } else {
@@ -833,6 +898,11 @@ impl Desktop {
             self.media_choice(media, choice, ctx);
         }
         if self.tab == Tab::Playlists {
+            let previous = self.playlist.as_ref().map(|p| p.id.clone());
+            self.personal_controls(ui);
+            if previous.as_ref() != self.playlist.as_ref().map(|p| &p.id) {
+                return;
+            }
             self.playlist_controls(ui);
         }
         if self.playlist_busy {
@@ -852,42 +922,13 @@ impl Desktop {
             Slot::PlaylistTracks => self.playlist_filter_bar(ui),
             _ => {}
         }
-        if self.server.is_none() && self.catalog.is_none() {
-            ui.add_space(20.0);
-            if self.connecting {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(muted(ui, "Connexion à Emby…"));
-                });
-            } else if let Some(error) = &self.connection_error {
-                ui.label(RichText::new(error).color(palette(ui).warning));
+        if self.tab != Tab::Playlists && self.library_catalog().is_none() && self.server.is_none() {
+            if self.connecting || self.sources.loading() {
+                ui.spinner();
             } else {
-                ui.label(muted(
-                    ui,
-                    "Connecte ton serveur Emby pour afficher la bibliothèque.",
-                ));
-            }
-            if let Some(error) = &self.preferences_error {
-                ui.label(RichText::new(error).color(palette(ui).warning));
-            }
-            if ui.add(accent(ui, "Connecter Emby")).clicked() {
-                self.open_settings(ctx);
+                ui.label(muted(ui, tr("La bibliothèque est vide.")));
             }
             return;
-        }
-        if self.tab == Tab::Playlists {
-            ui.horizontal(|ui| {
-                if let Some(note) = &self.sync_note {
-                    ui.label(muted(ui, note));
-                }
-                self.sync_button(ui, ctx);
-            });
-        }
-        if self.server.is_none() && self.catalog.is_some() {
-            ui.label(muted(
-                ui,
-                "Catalogue local · Emby indisponible pour la lecture.",
-            ));
         }
         if matches!(slot, Slot::Artists | Slot::Albums) {
             self.item_grid(ui, slot, None, ctx);
@@ -908,7 +949,7 @@ impl Desktop {
         let listing = &self.listings[slot as usize];
         if let Some(error) = &listing.error {
             ui.label(RichText::new(error).color(palette(ui).warning));
-            if ui.button("Réessayer").clicked() {
+            if ui.button(tr("Réessayer")).clicked() {
                 self.load(slot, false, ctx);
                 return;
             }
@@ -918,18 +959,18 @@ impl Desktop {
             if listing.loading || (self.catalog.is_none() && self.sync_cancel.is_some()) {
                 ui.spinner();
             } else if listing.error.is_none() {
-                ui.label(muted(ui, "Aucun résultat."));
+                ui.label(muted(ui, tr("Aucun résultat.")));
             }
             return;
         }
         if self.tab == Tab::Playlists {
             let total = listing.total.unwrap_or(listing.items.len());
             let count = if slot == Slot::Playlists {
-                format!("{total} playlists")
+                msg!("{total} playlists", [total])
             } else if !self.playlist_filters.is_empty() {
-                format!("{visible} sur {total} titres")
+                msg!("{visible} sur {total} titres", [visible, total])
             } else {
-                format!("{total} titres")
+                msg!("{total} titres", [total])
             };
             let play = ui
                 .horizontal(|ui| {
@@ -937,7 +978,7 @@ impl Desktop {
                         && icon_button(
                             ui,
                             Icon::Play,
-                            "Lire la playlist",
+                            tr("Lire la playlist"),
                             true,
                             false,
                             IconButtonStyle::Framed,
@@ -960,7 +1001,7 @@ impl Desktop {
         if matches!(slot, Slot::Playlists) {
             ui.label(muted(
                 ui,
-                "Sélectionne une playlist dans la liste de gauche.",
+                tr("Sélectionne une playlist dans la liste de gauche."),
             ));
             return;
         }
@@ -969,6 +1010,11 @@ impl Desktop {
         let columns = self.interface.tables.get(column_context);
         let table = TrackTable::new(ui, columns);
         let column_update = table.header(ui, columns, true);
+        let favorites = slot == Slot::PlaylistTracks
+            && self
+                .playlist
+                .as_ref()
+                .is_some_and(|p| p.id == super::listening::FAVORITES);
         let edit_playlist = slot == Slot::PlaylistTracks
             && self
                 .playlist
@@ -992,7 +1038,8 @@ impl Desktop {
             list_scope,
             listing.reset_version,
         )));
-        let remove = edit_playlist && self.playlist_dialog.is_none() && delete_pressed(ui);
+        let remove =
+            (favorites || edit_playlist) && self.playlist_dialog.is_none() && delete_pressed(ui);
         if self.selection.extending {
             self.follow_playing = false;
         }
@@ -1012,6 +1059,7 @@ impl Desktop {
         let menu = RowMenu {
             playlists: self.playlist_targets(),
             edit_playlist,
+            favorites,
             ..Default::default()
         };
         let mut action = None;
@@ -1029,7 +1077,7 @@ impl Desktop {
                         if listing.loading {
                             ui.spinner();
                         } else {
-                            more = ui.button("Afficher plus de titres").clicked();
+                            more = ui.button(tr("Afficher plus de titres")).clicked();
                         }
                         continue;
                     }
@@ -1079,7 +1127,7 @@ impl Desktop {
         match operation {
             RowOperation::Play if item.is_audio() => self.play_from_listing(slot, row, ctx),
             RowOperation::Play => {
-                self.error = Some("Cette entrée ne contient pas de piste audio.".into())
+                self.error = Some(tr("Cette entrée ne contient pas de piste audio.").into())
             }
             RowOperation::Artist => self.open_track_artist(&track, ctx),
             RowOperation::Album => self.open_track_album(&track, ctx),
@@ -1126,6 +1174,14 @@ impl Desktop {
     }
 
     fn remove_playlist_entries(&mut self, order: Option<&[usize]>, ctx: &Context) {
+        if self
+            .playlist
+            .as_ref()
+            .is_some_and(|p| p.id == super::listening::FAVORITES)
+        {
+            self.remove_favorites();
+            return;
+        }
         let Some(playlist) = self
             .playlist
             .as_ref()
@@ -1192,7 +1248,7 @@ impl Desktop {
         let facets = &self.listings[Slot::PlaylistTracks as usize].facets;
         let filters = &mut self.playlist_filters;
         ui.horizontal_wrapped(|ui| {
-            ui.menu_button("Filtrer", |ui| {
+            ui.menu_button(tr("Filtrer"), |ui| {
                 if let Some(artist) = filter_options(ui, Filter::Artist, &facets.artists) {
                     filters.artist = Some(artist);
                     changed = true;
@@ -1216,7 +1272,7 @@ impl Desktop {
             let year = filters.year.map(|year| year.to_string());
             reset = filter_return(
                 ui,
-                BACK_TO_PLAYLIST,
+                tr(BACK_TO_PLAYLIST),
                 [
                     (Filter::Artist, filters.artist.as_deref()),
                     (Filter::Album, filters.album.as_deref()),
@@ -1270,7 +1326,7 @@ impl Desktop {
                             .fit_to_exact_size(Vec2::splat(100.0))
                             .sense(egui::Sense::click()),
                     )
-                    .on_hover_text("Double-clic pour agrandir");
+                    .on_hover_text(tr("Double-clic pour agrandir"));
                 if response.double_clicked() {
                     preview = Some((
                         cover.clone(),
@@ -1413,9 +1469,9 @@ impl Desktop {
                             ui.spinner();
                         } else if ui
                             .button(if list.error.is_some() {
-                                "Réessayer"
+                                tr("Réessayer")
                             } else {
-                                "Afficher plus"
+                                tr("Afficher plus")
                             })
                             .clicked()
                         {
@@ -1541,27 +1597,31 @@ impl Desktop {
     }
 
     fn queue_view(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(RichText::new("File d’attente").strong());
+        ui.label(RichText::new(tr("File d’attente")).strong());
         if ui
             .add_enabled(
                 self.has_queued_tracks(),
-                egui::Button::new("Vider la file d’attente"),
+                egui::Button::new(tr("Vider la file d’attente")),
             )
             .clicked()
             && let Err(error) = self.clear_queue()
         {
-            self.error = Some(format!(
-                "Impossible d’enregistrer la file d’attente · {error}"
+            self.error = Some(msg!(
+                "Impossible d’enregistrer la file d’attente · {error}",
+                [error]
             ));
         }
         if self.awaiting_scoped_catalog() {
-            ui.label(muted(ui, "Actualisation des dossiers synchronisés…"));
+            ui.label(muted(ui, tr("Actualisation des dossiers synchronisés…")));
             return;
         }
-        ui.label(muted(ui, format!("{} titre(s) à suivre", self.queue.len())));
+        ui.label(muted(
+            ui,
+            msg!("{} titre(s) à suivre", [], self.queue.len()),
+        ));
         if self.queue.is_empty() {
             ui.label(muted(ui,
-                "Clic droit sur un titre, un album, un artiste ou une playlist pour le mettre en file d’attente.",
+                tr("Clic droit sur un titre, un album, un artiste ou une playlist pour le mettre en file d’attente."),
             ));
             return;
         }
@@ -1677,7 +1737,7 @@ impl Desktop {
     }
 
     fn details(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(RichText::new("À l’écoute").strong());
+        ui.label(RichText::new(tr("À l’écoute")).strong());
         ui.add_space(6.0);
         let metadata_height = if self.current.is_some() { 96.0 } else { 26.0 };
         let mut split = self.interface.playing_split;
@@ -1731,7 +1791,7 @@ impl Desktop {
         let mut destination = None;
         if let Some(cover) = &self.cover {
             paint_fit(ui, rect, cover);
-            let response = response.on_hover_text("Double-clic pour agrandir");
+            let response = response.on_hover_text(tr("Double-clic pour agrandir"));
             if let Some(track) = &self.current {
                 if let Some(choice) = media_context_menu(
                     &response,
@@ -1830,7 +1890,7 @@ impl Desktop {
                 }
             }
         } else {
-            ui.label(muted(ui, "Aucun morceau en cours"));
+            ui.label(muted(ui, tr("Aucun morceau en cours")));
         }
         if let Some((section, item)) = destination {
             self.open_playing_section(section, ctx);
@@ -1873,11 +1933,11 @@ impl Desktop {
                     {
                         clicked |= ui
                             .link(label)
-                            .on_hover_text("Voir les titres de cette qualité")
+                            .on_hover_text(tr("Voir les titres de cette qualité"))
                             .clicked();
                     }
                     if format.channels > 0 {
-                        ui.label(muted(ui, format!("{} canaux", format.channels)));
+                        ui.label(muted(ui, msg!("{} canaux", [], format.channels)));
                     }
                     if format.bpm > 0.0 {
                         ui.label(muted(ui, format!("{} BPM", format.bpm)));
@@ -1908,13 +1968,52 @@ impl Desktop {
         }
     }
 
+    pub(super) fn player_shortcuts(&mut self, ctx: &Context) {
+        use egui::Key;
+        for key in player_keys(ctx) {
+            match key {
+                Key::Space if self.current.is_some() || self.can_go_next() => {
+                    self.toggle_playback(ctx)
+                }
+                Key::PageUp if self.can_go_next() => self.next(ctx),
+                Key::PageDown => self.previous_track(ctx),
+                Key::F
+                    if self.interface.mini_player
+                        && ctx.viewport_id() == egui::ViewportId::ROOT =>
+                {
+                    self.fullscreen_from_mini(ctx);
+                }
+                Key::F if self.interface.karaoke.detached && self.karaoke.open => {
+                    let id = super::windows::stage_id();
+                    let fullscreen = ctx.input(|i| {
+                        i.raw
+                            .viewports
+                            .get(&id)
+                            .and_then(|v| v.fullscreen)
+                            .unwrap_or(false)
+                    });
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
+                Key::F => self.karaoke.toggle_fullscreen(ctx),
+                Key::K => {
+                    if !self.interface.karaoke.detached && self.current.is_some() {
+                        self.set_mini_player(ctx, false);
+                    }
+                    self.karaoke.toggle(ctx, self.current.is_some());
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn playing_lyrics(&mut self, ui: &mut Ui) {
         let colors = palette(ui);
         let timed = self.lyrics.first().is_some_and(|line| line.time.is_some());
-        ui.label(RichText::new("Paroles").strong());
+        ui.label(RichText::new(tr("Paroles")).strong());
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(self.current.is_some(), Button::new("Karaoké"))
+                .add_enabled(self.current.is_some(), Button::new(tr("Karaoké")))
+                .on_hover_text(tr("Karaoké (K)"))
                 .clicked()
             {
                 self.karaoke.open();
@@ -1922,7 +2021,7 @@ impl Desktop {
             self.instrumental_button(ui);
         });
         if timed {
-            ui.checkbox(&mut self.follow_lyrics, "Suivre");
+            ui.checkbox(&mut self.follow_lyrics, tr("Suivre"));
         }
         if self.loading_details {
             ui.spinner();
@@ -1930,7 +2029,7 @@ impl Desktop {
         }
         if self.lyrics.is_empty() {
             if self.current.is_some() {
-                ui.label(muted(ui, "Aucune parole intégrée."));
+                ui.label(muted(ui, tr("Aucune parole intégrée.")));
             }
             return;
         }
@@ -1954,107 +2053,110 @@ impl Desktop {
         self.lyric_line = active;
     }
 
-    fn transport(&mut self, ui: &mut Ui, ctx: &Context) {
+    pub(super) fn transport_buttons(&mut self, ui: &mut Ui, ctx: &Context, with_playlists: bool) {
         let has_track = self.current.is_some();
+        if icon_button(
+            ui,
+            Icon::Previous,
+            tr("Précédent"),
+            !self.history.is_empty() || self.playback.position() > 3.0,
+            false,
+            IconButtonStyle::Plain,
+        )
+        .clicked()
+        {
+            self.previous(ctx);
+        }
+        let (control, label) = if self.playback.running() {
+            (Icon::Pause, tr("Pause"))
+        } else if self.playback.paused {
+            (Icon::Play, tr("Reprendre"))
+        } else {
+            (Icon::Play, tr("Lire"))
+        };
+        if icon_button(
+            ui,
+            control,
+            label,
+            has_track || self.can_go_next(),
+            false,
+            IconButtonStyle::Primary,
+        )
+        .clicked()
+        {
+            self.toggle_playback(ctx);
+        }
+        if icon_button(
+            ui,
+            Icon::Next,
+            tr("Suivant"),
+            self.can_go_next(),
+            false,
+            IconButtonStyle::Plain,
+        )
+        .clicked()
+        {
+            self.next(ctx);
+        }
+        if icon_button(
+            ui,
+            Icon::Stop,
+            tr("Arrêter"),
+            has_track,
+            false,
+            IconButtonStyle::Plain,
+        )
+        .clicked()
+        {
+            self.stop_playback();
+        }
+        ui.add(egui::Separator::default().spacing(6.0));
+        if icon_button(
+            ui,
+            Icon::Shuffle,
+            if self.playback_modes.shuffle {
+                tr("Désactiver la lecture aléatoire")
+            } else {
+                tr("Activer la lecture aléatoire")
+            },
+            true,
+            self.playback_modes.shuffle,
+            IconButtonStyle::Plain,
+        )
+        .clicked()
+        {
+            self.set_shuffle(!self.playback_modes.shuffle);
+        }
+        let label = match self.playback_modes.repeat {
+            RepeatMode::Off => tr("Répétition désactivée"),
+            RepeatMode::All => tr("Répéter la file"),
+            RepeatMode::One => tr("Répéter le titre"),
+        };
+        if icon_button(
+            ui,
+            Icon::Repeat(self.playback_modes.repeat == RepeatMode::One),
+            label,
+            true,
+            self.playback_modes.repeat != RepeatMode::Off,
+            IconButtonStyle::Plain,
+        )
+        .clicked()
+        {
+            self.set_repeat(match self.playback_modes.repeat {
+                RepeatMode::Off => RepeatMode::All,
+                RepeatMode::All => RepeatMode::One,
+                RepeatMode::One => RepeatMode::Off,
+            });
+        }
+        if with_playlists {
+            self.playlist_button(ui);
+        }
+    }
+
+    fn transport(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 38.0;
-            if icon_button(
-                ui,
-                Icon::Previous,
-                "Précédent",
-                !self.history.is_empty() || self.playback.position() > 3.0,
-                false,
-                IconButtonStyle::Plain,
-            )
-            .clicked()
-            {
-                self.previous(ctx);
-            }
-            let (control, label) = if self.playback.running() {
-                (Icon::Pause, "Pause")
-            } else if self.playback.paused {
-                (Icon::Play, "Reprendre")
-            } else {
-                (Icon::Play, "Lire")
-            };
-            if icon_button(
-                ui,
-                control,
-                label,
-                has_track || self.can_go_next(),
-                false,
-                IconButtonStyle::Primary,
-            )
-            .clicked()
-            {
-                self.toggle_playback(ctx);
-            }
-            if icon_button(
-                ui,
-                Icon::Next,
-                "Suivant",
-                self.can_go_next(),
-                false,
-                IconButtonStyle::Plain,
-            )
-            .clicked()
-            {
-                self.next(ctx);
-            }
-            if icon_button(
-                ui,
-                Icon::Stop,
-                "Arrêter",
-                has_track,
-                false,
-                IconButtonStyle::Plain,
-            )
-            .clicked()
-            {
-                self.stop_playback();
-            }
-            ui.separator();
-            if icon_button(
-                ui,
-                Icon::Shuffle,
-                if self.playback_modes.shuffle {
-                    "Désactiver la lecture aléatoire"
-                } else {
-                    "Activer la lecture aléatoire"
-                },
-                true,
-                self.playback_modes.shuffle,
-                IconButtonStyle::Plain,
-            )
-            .clicked()
-            {
-                self.set_shuffle(!self.playback_modes.shuffle);
-            }
-            let label = match self.playback_modes.repeat {
-                RepeatMode::Off => "Répétition désactivée",
-                RepeatMode::All => "Répéter la file",
-                RepeatMode::One => "Répéter le titre",
-            };
-            if icon_button(
-                ui,
-                Icon::Repeat(self.playback_modes.repeat == RepeatMode::One),
-                label,
-                true,
-                self.playback_modes.repeat != RepeatMode::Off,
-                IconButtonStyle::Plain,
-            )
-            .clicked()
-            {
-                self.set_repeat(match self.playback_modes.repeat {
-                    RepeatMode::Off => RepeatMode::All,
-                    RepeatMode::All => RepeatMode::One,
-                    RepeatMode::One => RepeatMode::Off,
-                });
-            }
-            let (loading, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-            if self.playback.running() && !self.playback.playing() {
-                ui.place(loading, egui::Spinner::new().size(14.0));
-            }
+            self.transport_buttons(ui, ctx, true);
             self.playback.meters.show(ui);
             self.transport_timeline(ui);
         });
@@ -2065,7 +2167,7 @@ impl Desktop {
                 let first = error.lines().last().unwrap_or(error);
                 ui.add(Label::new(RichText::new(first).color(palette(ui).warning)).truncate())
                     .on_hover_text(error);
-                dismiss = ui.small_button("Fermer").clicked();
+                dismiss = ui.small_button(tr("Fermer")).clicked();
             });
             if dismiss {
                 self.error = None;
@@ -2073,7 +2175,7 @@ impl Desktop {
         }
     }
 
-    fn transport_timeline(&mut self, ui: &mut Ui) {
+    pub(super) fn transport_timeline(&mut self, ui: &mut Ui) {
         let mut position = self
             .pending_seek
             .unwrap_or_else(|| self.playback.position());
@@ -2109,9 +2211,9 @@ impl Desktop {
     fn default_output_name(&self) -> &'static str {
         #[cfg(windows)]
         if self.draft_audio.backend == crate::audio::windows::Backend::Asio {
-            return "Premier pilote ASIO";
+            return tr("Premier pilote ASIO");
         }
-        "Sortie par défaut"
+        tr("Sortie par défaut")
     }
 
     pub(super) fn show_settings(&mut self, ui: &mut Ui) {
@@ -2127,12 +2229,12 @@ impl Desktop {
             .show_inside(ui, |ui| {
                 let close = ui
                     .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(accent(ui, "Enregistrer les réglages")).clicked()
+                        if ui.add(accent(ui, tr("Enregistrer les réglages"))).clicked()
                             && self.save_settings(ui.ctx())
                         {
                             return true;
                         }
-                        ui.button("Annuler").clicked()
+                        ui.button(tr("Annuler")).clicked()
                     })
                     .inner;
                 if close {
@@ -2147,18 +2249,30 @@ impl Desktop {
             .frame(surface(palette(ui).panel, 12))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.appearance_open, false, "Général");
-                    ui.selectable_value(&mut self.appearance_open, true, "Apparence");
+                    for (page, label) in [
+                        (SettingsPage::General, tr("Général")),
+                        (SettingsPage::Sources, tr("Sources musicales")),
+                        (SettingsPage::Appearance, tr("Apparence")),
+                        (SettingsPage::Karaoke, tr("Karaoké")),
+                    ] {
+                        ui.selectable_value(&mut self.settings_page, page, label);
+                    }
                 });
             });
+        if self.settings_page == SettingsPage::Sources {
+            self.source_editor(ui);
+            return;
+        }
         egui::CentralPanel::default()
             .frame(surface(palette(ui).background, 14))
             .show_inside(ui, |ui| {
                 ScrollArea::vertical()
-                    .id_salt(("settings-content", self.appearance_open))
+                    .id_salt(("settings-content", self.settings_page))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if self.appearance_open {
+                        if self.settings_page == SettingsPage::Karaoke {
+                            self.draft_karaoke.panel(ui, &self.karaoke.music.genre);
+                        } else if self.settings_page == SettingsPage::Appearance {
                             if let Some(theme) =
                                 appearance::gallery(ui, self.draft_theme, &self.system_palettes)
                             {
@@ -2173,10 +2287,10 @@ impl Desktop {
     }
 
     fn playlist_targets(&self) -> PlaylistTargets<'_> {
-        PlaylistTargets::new(
-            &self.listing(Slot::Playlists).items,
-            self.server.is_some() && !self.playlist_busy,
-        )
+        PlaylistTargets {
+            items: &self.listing(Slot::Playlists).items,
+            can_create: self.server.is_some() && !self.playlist_busy,
+        }
     }
 
     fn media_choice(&mut self, media: Media, choice: MediaChoice, ctx: &Context) {
@@ -2184,9 +2298,75 @@ impl Desktop {
     }
 
     fn playlist_controls(&mut self, ui: &mut Ui) {
+        if let Some(error) = &self.sources.mix_error {
+            ui.label(error);
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.sources.new_mix)
+                        .hint_text(tr("Nouvelle playlist locale"))
+                        .desired_width(175.),
+                );
+                let name = self.sources.new_mix.trim().to_owned();
+                if ui
+                    .add_enabled(!name.is_empty(), Button::new(tr("Créer")))
+                    .clicked()
+                {
+                    match self.sources.add_to_mix(name, vec![], None) {
+                        Ok(()) => self.sources.new_mix.clear(),
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+                if let Some(name) = self
+                    .playlist
+                    .as_ref()
+                    .and_then(|i| i.id.strip_prefix("mix:"))
+                    .map(str::to_owned)
+                {
+                    if ui
+                        .menu_button(tr("Supprimer…"), |ui| {
+                            ui.button(tr("Confirmer la suppression")).clicked()
+                        })
+                        .inner
+                        == Some(true)
+                    {
+                        if let Err(e) = self.sources.remove_mix(&name, None) {
+                            self.error = Some(e.to_string());
+                        } else {
+                            self.playlist = None;
+                        }
+                    }
+                    if !self.selection.indices.is_empty()
+                        && ui.button(tr("Retirer la sélection")).clicked()
+                    {
+                        let indices = self
+                            .selection
+                            .indices
+                            .iter()
+                            .filter_map(|i| {
+                                self.listing(Slot::PlaylistTracks)
+                                    .items
+                                    .get(*i)?
+                                    .playlist_item_id
+                                    .as_ref()?
+                                    .parse()
+                                    .ok()
+                            })
+                            .collect();
+                        if let Err(e) = self.sources.remove_mix(&name, Some(indices)) {
+                            self.error = Some(e.to_string());
+                        }
+                        self.selection.clear();
+                    }
+                }
+            });
+        }
+        if self.server.is_none() || self.playlist.as_ref().is_some_and(|p| p.id.contains(':')) {
+            return;
+        }
         ui.add_enabled_ui(self.server.is_some() && !self.playlist_busy, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.add(accent(ui, "Créer une playlist")).clicked() {
+                if ui.add(accent(ui, tr("Créer une playlist"))).clicked() {
                     self.open_playlist_dialog(
                         Dialog::Create {
                             name: String::new(),
@@ -2196,7 +2376,7 @@ impl Desktop {
                     );
                 }
                 if let Some(playlist) = self.playlist.clone().filter(Item::is_audio) {
-                    if playlist.is_editable_playlist() && ui.button("Renommer…").clicked() {
+                    if playlist.is_editable_playlist() && ui.button(tr("Renommer…")).clicked() {
                         self.open_playlist_dialog(
                             Dialog::Rename {
                                 id: playlist.id.clone(),
@@ -2208,7 +2388,7 @@ impl Desktop {
                     if ui
                         .add_enabled(
                             playlist.can_delete != Some(false),
-                            Button::new("Supprimer la playlist…"),
+                            Button::new(tr("Supprimer la playlist…")),
                         )
                         .clicked()
                     {
@@ -2231,9 +2411,9 @@ impl Desktop {
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("edit-emby-playlist")).show(ctx, |ui| {
             let (title, label) = match dialog {
-                Dialog::Create { .. } => ("Créer une playlist", "Créer"),
-                Dialog::Rename { .. } => ("Renommer la playlist", "Renommer"),
-                Dialog::Delete { .. } => ("Supprimer cette playlist ?", "Supprimer"),
+                Dialog::Create { .. } => (tr("Créer une playlist"), tr("Créer")),
+                Dialog::Rename { .. } => (tr("Renommer la playlist"), tr("Renommer")),
+                Dialog::Delete { .. } => (tr("Supprimer cette playlist ?"), tr("Supprimer")),
             };
             ui.label(RichText::new(title).strong());
             let mut submit = false;
@@ -2241,7 +2421,7 @@ impl Desktop {
                 Dialog::Create { name, .. } | Dialog::Rename { name, .. } => {
                     let field = direct_edit(
                         ui,
-                        TextEdit::singleline(name).id(egui::Id::new("rumby-playlist-name")).hint_text("Nom de la playlist"),
+                        TextEdit::singleline(name).id(egui::Id::new("rumby-playlist-name")).hint_text(tr("Nom de la playlist")),
                         290.0,
                     );
                     submit = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -2250,15 +2430,15 @@ impl Desktop {
                 Dialog::Delete { name, file, .. } => {
                     ui.label(&*name);
                     ui.label(muted(ui, if *file {
-                        "Emby supprimera aussi le fichier de playlist. Les morceaux restent dans la bibliothèque."
+                        tr("Emby supprimera aussi le fichier de playlist. Les morceaux restent dans la bibliothèque.")
                     } else {
-                        "Emby supprimera cette liste. Les morceaux restent dans la bibliothèque."
+                        tr("Emby supprimera cette liste. Les morceaux restent dans la bibliothèque.")
                     }));
                     true
                 }
             };
             ui.horizontal(|ui| {
-                cancel = ui.button("Annuler").clicked();
+                cancel = ui.button(tr("Annuler")).clicked();
                 if ui.add_enabled(valid, accent(ui, label)).clicked() || (valid && submit) {
                     edit = Some(match dialog {
                         Dialog::Create { name, tracks } => Edit::Create { name: name.clone(), tracks: std::mem::take(tracks) },
@@ -2276,12 +2456,11 @@ impl Desktop {
         }
     }
 
-    fn folder_settings(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(RichText::new("Dossiers à synchroniser").strong());
+    pub(super) fn folder_settings(&mut self, ui: &mut Ui, ctx: &Context) {
         if !self.editing_connected_account() {
             ui.label(muted(
                 ui,
-                "Connecte le compte Emby pour choisir ses dossiers.",
+                tr("Connecte le compte Emby pour choisir ses dossiers."),
             ));
             return;
         }
@@ -2289,7 +2468,7 @@ impl Desktop {
         let picker = &mut self.folder_picker;
         let mut all = picker.draft.is_none();
         if ui
-            .checkbox(&mut all, "Synchroniser toute la bibliothèque Emby")
+            .checkbox(&mut all, tr("Synchroniser toute la bibliothèque Emby"))
             .changed()
         {
             picker.draft = (!all).then(Default::default);
@@ -2299,12 +2478,12 @@ impl Desktop {
         };
         ui.label(muted(
             ui,
-            "Coche une bibliothèque ou un dossier pour inclure tous ses sous-dossiers.",
+            tr("Coche une bibliothèque ou un dossier pour inclure tous ses sous-dossiers."),
         ));
         if selected.is_empty() {
             ui.label(muted(
                 ui,
-                "Aucun dossier sélectionné. La bibliothèque Rumby sera vide.",
+                tr("Aucun dossier sélectionné. La bibliothèque Rumby sera vide."),
             ));
         } else {
             let mut remove = None;
@@ -2312,7 +2491,7 @@ impl Desktop {
                 for (id, name) in selected.iter() {
                     if ui
                         .small_button(format!("{name}  ×"))
-                        .on_hover_text("Retirer ce dossier")
+                        .on_hover_text(tr("Retirer ce dossier"))
                         .clicked()
                     {
                         remove = Some(id.clone());
@@ -2328,15 +2507,15 @@ impl Desktop {
         let mut refresh = false;
         let mut open = None;
         ui.horizontal_wrapped(|ui| {
-            if !picker.path.is_empty() && back_button(ui, "Retour", false).clicked() {
+            if !picker.path.is_empty() && back_button(ui, tr("Retour"), false).clicked() {
                 back = true;
             }
             if let Some(folder) = picker.path.last() {
                 ui.label(RichText::new(&folder.name).strong());
             } else {
-                ui.label(RichText::new("Bibliothèques Emby").strong());
+                ui.label(RichText::new(tr("Bibliothèques Emby")).strong());
             }
-            refresh = ui.small_button("Actualiser").clicked();
+            refresh = ui.small_button(tr("Actualiser")).clicked();
         });
         match &picker.contents {
             None => {
@@ -2346,49 +2525,43 @@ impl Desktop {
                 ui.label(RichText::new(error).color(palette(ui).warning));
             }
             Some(Ok(folders)) if folders.is_empty() => {
-                ui.label(muted(ui, "Aucun sous-dossier."));
+                ui.label(muted(ui, tr("Aucun sous-dossier.")));
             }
             Some(Ok(folders)) => {
                 let inherited = picker
                     .path
                     .iter()
                     .any(|parent| selected.contains_key(&parent.id));
-                ScrollArea::vertical()
-                    .id_salt(("emby-folders", picker.path.last().map(|folder| &folder.id)))
-                    .max_height(215.0)
-                    .show(ui, |ui| {
-                        for folder in folders {
-                            ui.push_id(&folder.id, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .small_button("›")
-                                        .on_hover_text("Ouvrir le dossier")
-                                        .clicked()
-                                    {
-                                        open = Some(folder.clone());
-                                    }
-                                    let mut checked =
-                                        inherited || selected.contains_key(&folder.id);
-                                    if ui
-                                        .add_enabled(
-                                            !inherited,
-                                            egui::Checkbox::new(&mut checked, &folder.name),
-                                        )
-                                        .changed()
-                                    {
-                                        if checked {
-                                            selected.insert(folder.id.clone(), folder.name.clone());
-                                        } else {
-                                            selected.remove(&folder.id);
-                                        }
-                                    }
-                                    if folder.collection_type.as_deref() == Some("audiobooks") {
-                                        ui.label(muted(ui, "Livres audio"));
-                                    }
-                                })
-                            });
-                        }
+                for folder in folders {
+                    ui.push_id(&folder.id, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("›")
+                                .on_hover_text(tr("Ouvrir le dossier"))
+                                .clicked()
+                            {
+                                open = Some(folder.clone());
+                            }
+                            let mut checked = inherited || selected.contains_key(&folder.id);
+                            if ui
+                                .add_enabled(
+                                    !inherited,
+                                    egui::Checkbox::new(&mut checked, &folder.name),
+                                )
+                                .changed()
+                            {
+                                if checked {
+                                    selected.insert(folder.id.clone(), folder.name.clone());
+                                } else {
+                                    selected.remove(&folder.id);
+                                }
+                            }
+                            if folder.collection_type.as_deref() == Some("audiobooks") {
+                                ui.label(muted(ui, tr("Livres audio")));
+                            }
+                        })
                     });
+                }
             }
         }
         if let Some(folder) = open {
@@ -2402,58 +2575,114 @@ impl Desktop {
     }
 
     fn settings_content(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(RichText::new("Serveur Emby").strong());
-        ui.add_enabled_ui(!self.connecting, |ui| {
-            ui.label("Adresse du serveur");
-            connection_field(
-                ui,
-                TextEdit::singleline(&mut self.address)
-                    .id_salt("emby_address")
-                    .hint_text("http://emby.local:8096/emby"),
-            );
-            ui.label("Jeton ou clé API");
-            connection_field(
-                ui,
-                TextEdit::singleline(&mut self.token)
-                    .id_salt("emby_token")
-                    .password(true),
-            );
-            ui.label("Nom ou identifiant du compte (facultatif)");
-            connection_field(
-                ui,
-                TextEdit::singleline(&mut self.user).id_salt("emby_user"),
-            );
+        settings_layout(ui, |ui| {
+            use super::i18n::Language;
+            let before = self.draft_language;
+            settings_card(ui, tr("Langue de l’interface"), |ui| {
+                let system = format!(
+                    "{} · {}",
+                    tr("Langue du système"),
+                    Language::System.resolved().name()
+                );
+                let label = if self.draft_language == Language::System {
+                    &system
+                } else {
+                    self.draft_language.name()
+                };
+                ComboBox::from_id_salt("interface-language")
+                    .width(ui.available_width().min(360.))
+                    .height(330.)
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.draft_language, Language::System, &system);
+                        ui.separator();
+                        for &language in Language::ALL {
+                            ui.selectable_value(
+                                &mut self.draft_language,
+                                language,
+                                language.name(),
+                            );
+                        }
+                    });
+            });
+            if before != self.draft_language {
+                self.draft_language.activate();
+                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            ui.add_space(10.);
+            settings_card(ui, tr("Sortie audio"), |ui| self.audio_settings(ui, ctx));
+            ui.add_space(10.);
+            settings_card(ui, tr("Lecture"), |ui| {
+                use crate::audio::{BANDS, Gain};
+                ui.checkbox(
+                    &mut self.draft_audio.gapless,
+                    tr("Lecture sans interruption"),
+                );
+                let fx = &mut self.draft_audio.effects;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("ReplayGain");
+                    for (mode, label) in [
+                        (Gain::Off, tr("Désactivé")),
+                        (Gain::Track, tr("Titre")),
+                        (Gain::Album, tr("Album")),
+                    ] {
+                        ui.selectable_value(&mut fx.gain, mode, label);
+                    }
+                });
+                ui.checkbox(&mut fx.enabled, tr("Égaliseur"));
+                if fx.enabled {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, bands) in [
+                            (tr("Neutre"), [0; 10]),
+                            (tr("Basses"), [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]),
+                            (tr("Voix"), [-3, -2, -1, 0, 2, 3, 4, 2, 0, -1]),
+                            ("Rock", [4, 3, 1, -1, -2, 0, 2, 3, 4, 3]),
+                        ] {
+                            if ui.selectable_label(fx.bands == bands, label).clicked() {
+                                fx.bands = bands;
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (hz, band) in BANDS.into_iter().zip(&mut fx.bands) {
+                            ui.vertical(|ui| {
+                                ui.set_width(48.);
+                                ui.label(format!("{band:+} dB"));
+                                ui.add(
+                                    egui::Slider::new(band, -12..=12)
+                                        .vertical()
+                                        .show_value(false),
+                                );
+                                ui.small(if hz < 1000 {
+                                    format!("{hz} Hz")
+                                } else {
+                                    format!("{} kHz", hz / 1000)
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.);
+            settings_card(ui, tr("Serveur MCP"), |ui| self.mcp_panel(ui, ctx));
         });
-        if ui
-            .add_enabled(
-                !self.connecting,
-                Button::new("Enregistrer et connecter Emby"),
-            )
-            .clicked()
-            && self.save_preferences()
-        {
-            self.connect(ctx);
-        }
-        if self.connecting {
-            ui.spinner();
-        }
-        if let Some(error) = &self.connection_error {
-            ui.label(RichText::new(error).color(palette(ui).warning));
-        }
-        self.folder_settings(ui, ctx);
-        ui.separator();
-        ui.label(RichText::new("Sortie audio").strong());
+    }
+
+    fn audio_settings(&mut self, ui: &mut Ui, ctx: &Context) {
         #[cfg(windows)]
         {
             let previous = self.draft_audio.backend;
-            ComboBox::from_label("Mode de sortie")
-                .selected_text(previous.label())
+            ui.label(tr("Mode de sortie"));
+            ComboBox::from_id_salt("audio-backend")
+                .width(ui.available_width())
+                .selected_text(tr(previous.label()))
                 .show_ui(ui, |ui| {
                     for backend in crate::audio::windows::Backend::ALL {
                         ui.selectable_value(
                             &mut self.draft_audio.backend,
                             backend,
-                            backend.label(),
+                            tr(backend.label()),
                         );
                     }
                 });
@@ -2464,38 +2693,50 @@ impl Desktop {
                 self.refresh_outputs(ctx);
             }
         }
-        #[cfg(not(windows))]
-        let output_label = "Périphérique PipeWire";
-        #[cfg(windows)]
-        let output_label = "Périphérique audio";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let output_label = tr("Périphérique PipeWire");
+        #[cfg(any(windows, target_os = "macos"))]
+        let output_label = tr("Périphérique audio");
         let default_output = self.default_output_name();
-        ComboBox::from_label(output_label)
-            .selected_text(self.output_name())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.draft_audio.target, String::new(), default_output);
-                for (id, name) in &self.outputs {
-                    ui.selectable_value(&mut self.draft_audio.target, id.clone(), name);
-                }
-            });
-        if let Some(error) = &self.output_error {
-            ui.label(RichText::new(error).color(palette(ui).warning));
-        }
+        ui.label(output_label);
         ui.horizontal(|ui| {
-            if ui.button("Actualiser les sorties").clicked() {
+            let width = (ui.available_width() - 194.).max(230.);
+            ComboBox::from_id_salt("audio-device")
+                .width(width)
+                .truncate()
+                .selected_text(self.output_name())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.draft_audio.target,
+                        String::new(),
+                        default_output,
+                    );
+                    for (id, name) in &self.outputs {
+                        ui.selectable_value(&mut self.draft_audio.target, id.clone(), name);
+                    }
+                });
+            if ui
+                .add_sized([176., 32.], Button::new(tr("Actualiser les sorties")))
+                .clicked()
+            {
                 self.refresh_outputs(ctx);
             }
         });
+        if let Some(error) = &self.output_error {
+            ui.label(RichText::new(error).color(palette(ui).warning));
+        }
+        ui.add_space(3.);
         let source_frequency = {
             #[cfg(not(windows))]
             {
-                "Fréquence source"
+                tr("Fréquence source")
             }
             #[cfg(windows)]
             {
                 if self.draft_audio.backend == crate::audio::windows::Backend::Asio {
-                    "Bit-perfect PCM · fréquence source"
+                    tr("Bit-perfect PCM · fréquence source")
                 } else {
-                    "Fréquence source"
+                    tr("Fréquence source")
                 }
             }
         };
@@ -2503,72 +2744,96 @@ impl Desktop {
         #[cfg(windows)]
         let automatic_frequency =
             if self.draft_audio.backend == crate::audio::windows::Backend::Wasapi {
-                "Automatique · fréquence du mixeur Windows"
+                tr("Automatique · fréquence du mixeur Windows")
             } else {
-                "Automatique · maximum du périphérique"
+                tr("Automatique · maximum du périphérique")
             };
-        ComboBox::from_label("Fréquence de sortie")
-            .selected_text(match self.draft_audio.rate {
-                OutputRate::Fixed(rate) => khz(rate),
-                #[cfg(windows)]
-                OutputRate::Automatic(_) => automatic_frequency.into(),
-                OutputRate::Source => source_frequency.into(),
-            })
-            .show_ui(ui, |ui| {
-                #[cfg(windows)]
-                ui.selectable_value(
-                    &mut self.draft_audio.rate,
-                    OutputRate::DEVICE_MAX,
-                    automatic_frequency,
-                );
-                ui.selectable_value(
-                    &mut self.draft_audio.rate,
-                    OutputRate::Source,
-                    source_frequency,
-                );
-                for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+        ui.label(tr("Fréquence de sortie"));
+        ui.horizontal_wrapped(|ui| {
+            let width = if cfg!(windows) {
+                ui.available_width()
+            } else {
+                (ui.available_width() * 0.43).max(240.)
+            };
+            ComboBox::from_id_salt("audio-rate")
+                .width(width)
+                .selected_text(match self.draft_audio.rate {
+                    OutputRate::Fixed(rate) => khz(rate),
+                    #[cfg(windows)]
+                    OutputRate::Automatic(_) => automatic_frequency.into(),
+                    OutputRate::Source => source_frequency.into(),
+                })
+                .show_ui(ui, |ui| {
+                    #[cfg(windows)]
                     ui.selectable_value(
                         &mut self.draft_audio.rate,
-                        OutputRate::Fixed(rate),
-                        khz(rate),
+                        OutputRate::DEVICE_MAX,
+                        automatic_frequency,
                     );
-                }
-            });
-        #[cfg(not(windows))]
-        ui.checkbox(
-            &mut self.draft_audio.shared,
-            "Autoriser le rééchantillonnage par PipeWire",
-        );
-        ui.separator();
-        ui.label(RichText::new("Serveur MCP").strong());
-        let mut enabled = self.mcp_settings.enabled;
-        if ui
-            .checkbox(&mut enabled, "Activer le serveur MCP au démarrage")
-            .changed()
-        {
-            self.set_mcp_enabled(enabled, ctx);
-        }
-        if self.mcp_listener.is_some() {
-            ui.label(RichText::new("Serveur rumby actif").color(palette(ui).highlight));
-            ui.monospace("rumby mcp")
-                .on_hover_text("Commande stdio pour la configuration d’un agent");
-        }
+                    ui.selectable_value(
+                        &mut self.draft_audio.rate,
+                        OutputRate::Source,
+                        source_frequency,
+                    );
+                    for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+                        ui.selectable_value(
+                            &mut self.draft_audio.rate,
+                            OutputRate::Fixed(rate),
+                            khz(rate),
+                        );
+                    }
+                });
+            #[cfg(not(any(windows, target_os = "macos")))]
+            ui.checkbox(
+                &mut self.draft_audio.shared,
+                tr("Autoriser le rééchantillonnage par PipeWire"),
+            );
+        });
+    }
+
+    fn mcp_panel(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label(muted(
+            ui,
+            tr("Permet à un assistant local de consulter la bibliothèque et de piloter la lecture."),
+        ));
+        ui.horizontal_wrapped(|ui| {
+            let mut enabled = self.mcp_settings.enabled;
+            if ui
+                .checkbox(&mut enabled, tr("Activer le serveur MCP au démarrage"))
+                .changed()
+            {
+                self.set_mcp_enabled(enabled, ctx);
+            }
+            if self.mcp_listener.is_some() {
+                ui.label(
+                    RichText::new(tr("●  Actif"))
+                        .strong()
+                        .color(palette(ui).highlight),
+                );
+                ui.monospace("rumby mcp")
+                    .on_hover_text(tr("Commande stdio pour la configuration d’un agent"));
+            }
+        });
         if let Some(error) = &self.mcp_error {
             ui.label(RichText::new(error).color(palette(ui).warning));
-            if self.mcp_settings.enabled && ui.button("Relancer le serveur MCP").clicked() {
+            if self.mcp_settings.enabled && ui.button(tr("Relancer le serveur MCP")).clicked() {
                 self.set_mcp_enabled(true, ctx);
             }
         }
+        ui.add_space(3.);
         let can_export = !matches!(self.mcp_export, McpExportStatus::Choosing);
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(can_export, Button::new("Enregistrer la configuration MCP…"))
+                .add_enabled(
+                    can_export,
+                    Button::new(tr("Enregistrer la configuration MCP…")),
+                )
                 .clicked()
             {
                 self.export_mcp(McpExport::Configuration, ctx);
             }
             if ui
-                .add_enabled(can_export, Button::new("Télécharger le skill…"))
+                .add_enabled(can_export, Button::new(tr("Télécharger le skill…")))
                 .clicked()
             {
                 self.export_mcp(McpExport::Skill, ctx);
@@ -2581,7 +2846,7 @@ impl Desktop {
             }
             McpExportStatus::Saved(path) => {
                 ui.label(
-                    RichText::new(format!("Enregistré · {}", path.display()))
+                    RichText::new(msg!("Enregistré · {}", [], path.display()))
                         .color(palette(ui).highlight),
                 );
             }
@@ -2590,6 +2855,39 @@ impl Desktop {
             }
         }
     }
+}
+
+pub(super) fn settings_layout(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let inset = ((ui.available_width() - 900.) * 0.5).clamp(8., 120.);
+    ui.add_space(10.);
+    Frame::new()
+        .inner_margin(Margin::symmetric(inset as i8, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::new(14., 10.);
+            ui.spacing_mut().button_padding = Vec2::new(14., 7.);
+            ui.spacing_mut().interact_size.y = 32.;
+            content(ui);
+            ui.add_space(12.);
+        });
+}
+
+pub(super) fn settings_card(
+    ui: &mut Ui,
+    title: &str,
+    content: impl FnOnce(&mut Ui),
+) -> egui::Response {
+    let colors = palette(ui);
+    surface(colors.panel, 22)
+        .corner_radius(12)
+        .stroke(Stroke::new(1.0_f32, colors.border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(19.).strong());
+            ui.add_space(3.);
+            content(ui);
+        })
+        .response
 }
 
 enum Pick {
@@ -2700,9 +2998,9 @@ fn nav_list(
                     ui.spinner();
                 } else if ui
                     .button(if list.error.is_some() {
-                        "Réessayer"
+                        tr("Réessayer")
                     } else {
-                        "Afficher plus"
+                        tr("Afficher plus")
                     })
                     .clicked()
                 {
@@ -2750,7 +3048,7 @@ fn quality_list(
     facet_list(
         ui,
         "quality",
-        "Toutes les qualités",
+        tr("Toutes les qualités"),
         options,
         selected,
         |quality| quality.label(),
@@ -2863,7 +3161,7 @@ fn playing_split(
             egui::Sense::drag(),
         )
         .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
-        .on_hover_text("Glisser pour redimensionner la pochette et les paroles");
+        .on_hover_text(tr("Glisser pour redimensionner la pochette et les paroles"));
     if available > 0.0
         && (response.dragged() || response.drag_stopped())
         && let Some(pointer) = response.interact_pointer_pos()
@@ -2987,7 +3285,7 @@ fn item_tile(
             Label::new(muted(
                 ui,
                 item.year()
-                    .map_or("Année inconnue".into(), |year| year.to_string()),
+                    .map_or(tr("Année inconnue").into(), |year| year.to_string()),
             ))
             .selectable(false),
         );
@@ -3001,7 +3299,7 @@ fn item_tile(
             .input(|input| input.pointer.hover_pos())
             .is_some_and(|position| art.contains(position))
     {
-        response.on_hover_text("Double-clic pour agrandir")
+        response.on_hover_text(tr("Double-clic pour agrandir"))
     } else {
         response.on_hover_text(&item.name)
     };
@@ -3060,13 +3358,9 @@ struct PlaylistTargets<'a> {
 
 impl<'a> PlaylistTargets<'a> {
     fn new(items: &'a [Item], enabled: bool) -> Self {
-        if enabled {
-            Self {
-                items,
-                can_create: true,
-            }
-        } else {
-            Self::default()
+        Self {
+            items,
+            can_create: enabled,
         }
     }
 }
@@ -3077,20 +3371,52 @@ fn media_menu(
     allow_playlist: bool,
     allow_queue: bool,
 ) -> Option<MediaChoice> {
-    if allow_queue && ui.button("Mettre en file d’attente").clicked() {
+    if allow_queue && ui.button(tr("Mettre en file d’attente")).clicked() {
         ui.close();
         return Some(MediaChoice::Enqueue);
     }
+    if playlists
+        .items
+        .iter()
+        .any(|i| i.id == super::listening::FAVORITES)
+        && ui.button(tr("Ajouter aux favoris")).clicked()
+    {
+        ui.close();
+        return Some(MediaChoice::Playlist(super::listening::FAVORITES.into()));
+    }
+    if playlists.items.iter().any(|i| i.id.starts_with("mix:")) {
+        let choice = ui
+            .menu_button(tr("Ajouter à une playlist locale"), |ui| {
+                playlists
+                    .items
+                    .iter()
+                    .filter(|i| i.id.starts_with("mix:"))
+                    .find_map(|i| {
+                        ui.button(&i.name)
+                            .clicked()
+                            .then(|| MediaChoice::Playlist(i.id.clone()))
+                    })
+            })
+            .inner
+            .flatten();
+        if choice.is_some() {
+            ui.close();
+            return choice;
+        }
+    }
     if allow_playlist
         && playlists.can_create
-        && ui.button("Ajouter à une nouvelle playlist…").clicked()
+        && ui.button(tr("Ajouter à une nouvelle playlist…")).clicked()
     {
         ui.close();
         return Some(MediaChoice::Create);
     }
-    if allow_playlist && playlists.items.iter().any(Item::is_editable_playlist) {
+    if allow_playlist
+        && playlists.can_create
+        && playlists.items.iter().any(Item::is_editable_playlist)
+    {
         let choice = ui
-            .menu_button("Ajouter à une playlist", |ui| {
+            .menu_button(tr("Ajouter à une playlist"), |ui| {
                 ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {
@@ -3133,6 +3459,7 @@ struct RowMenu<'a> {
     playlists: PlaylistTargets<'a>,
     queue: bool,
     edit_playlist: bool,
+    favorites: bool,
     batch: bool,
     batch_can_add: bool,
 }
@@ -3162,8 +3489,8 @@ fn column_heading(
     let label = column.label();
     let heading = match column {
         TrackColumn::Position => "Pos.",
-        TrackColumn::TrackNumber => "Piste",
-        TrackColumn::DiscNumber => "Disque",
+        TrackColumn::TrackNumber => tr("Piste"),
+        TrackColumn::DiscNumber => tr("Disque"),
         _ => label,
     };
     let text = RichText::new(format!("{}{suffix}", heading.to_uppercase()))
@@ -3191,9 +3518,12 @@ fn column_heading(
             egui::CursorIcon::Default
         })
         .on_hover_text(if order.is_some() {
-            format!("Trier par {label} · Clic droit pour choisir les colonnes")
+            msg!(
+                "Trier par {label} · Clic droit pour choisir les colonnes",
+                [label]
+            )
         } else {
-            "Clic droit pour choisir les colonnes".into()
+            tr("Clic droit pour choisir les colonnes").into()
         })
 }
 
@@ -3289,7 +3619,7 @@ impl TrackTable {
                         ui.allocate_exact_size(Vec2::new(HANDLE_WIDTH, 20.0), egui::Sense::drag());
                     let handle = handle
                         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                        .on_hover_text("Glisser pour redimensionner la colonne");
+                        .on_hover_text(tr("Glisser pour redimensionner la colonne"));
                     let line = if handle.hovered() || handle.dragged() {
                         palette(ui).highlight
                     } else {
@@ -3456,7 +3786,7 @@ impl TrackTable {
                 action = Some(RowOperation::Context);
             }
             context.context_menu(|ui| {
-                if !menu.batch && ui.button("Lire").clicked() {
+                if !menu.batch && ui.button(tr("Lire")).clicked() {
                     action = Some(RowOperation::Play);
                     ui.close();
                 }
@@ -3471,13 +3801,13 @@ impl TrackTable {
                 }
                 if menu.queue {
                     for (label, operation) in [
-                        ("Remonter", RowOperation::Up),
-                        ("Descendre", RowOperation::Down),
+                        (tr("Remonter"), RowOperation::Up),
+                        (tr("Descendre"), RowOperation::Down),
                         (
                             if menu.batch {
-                                "Retirer la sélection de la file"
+                                tr("Retirer la sélection de la file")
                             } else {
-                                "Retirer de la file"
+                                tr("Retirer de la file")
                             },
                             RowOperation::Remove,
                         ),
@@ -3493,22 +3823,28 @@ impl TrackTable {
                             ui.close();
                         }
                     }
+                } else if menu.favorites {
+                    ui.separator();
+                    if ui.button(tr("Retirer des favoris")).clicked() {
+                        action = Some(RowOperation::PlaylistEntry(None));
+                        ui.close();
+                    }
                 } else if menu.edit_playlist && (menu.batch || track.playlist_item_id.is_some()) {
                     ui.separator();
                     for (label, operation) in [
                         (
-                            "Remonter dans la playlist",
+                            tr("Remonter dans la playlist"),
                             RowOperation::PlaylistEntry(Some(-1)),
                         ),
                         (
-                            "Descendre dans la playlist",
+                            tr("Descendre dans la playlist"),
                             RowOperation::PlaylistEntry(Some(1)),
                         ),
                         (
                             if menu.batch {
-                                "Retirer la sélection de la playlist"
+                                tr("Retirer la sélection de la playlist")
                             } else {
-                                "Retirer de la playlist"
+                                tr("Retirer de la playlist")
                             },
                             RowOperation::PlaylistEntry(None),
                         ),
@@ -3574,6 +3910,48 @@ mod tests {
         selection.click(2, None, egui::Modifiers::SHIFT);
         selection.pop_front();
         assert_eq!(selection.ordered(None), [0, 1]);
+    }
+
+    #[test]
+    fn player_keys_ignore_typing_modifiers_and_auto_repeat() {
+        use egui::{Key, Modifiers};
+        let ctx = Context::default();
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let keys = [Key::Space, Key::PageUp, Key::PageDown, Key::F, Key::K];
+        let mut events = keys.map(|key| press(key, Modifiers::NONE)).to_vec();
+        events.push(press(Key::K, Modifiers::NONE));
+        events.push(press(Key::F, Modifiers::CTRL));
+        let mut search = String::new();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(player_keys(&ctx), keys);
+                assert!(ctx.input(|input| input.events.len() == 1 && input.key_pressed(Key::F)));
+                ui.text_edit_singleline(&mut search).request_focus();
+            },
+        );
+        let input = egui::RawInput {
+            events: vec![
+                press(Key::K, Modifiers::NONE),
+                egui::Event::Text("k".into()),
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            assert!(player_keys(&ctx).is_empty());
+            assert!(ctx.input(|input| input.key_pressed(Key::K)));
+            ui.text_edit_singleline(&mut search);
+        });
+        assert_eq!(search, "k");
     }
 
     #[test]

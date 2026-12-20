@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,26 +16,132 @@ const STALE_AFTER: Duration = Duration::from_millis(120);
 const PEAK_MAX_AGE: Duration = Duration::from_millis(64);
 const RELEASE_SECONDS: f32 = 0.06;
 
-type Reading = ([f32; 2], Instant);
+// Left, right, bass and treble share the same peak capture and frame clock.
+const RELEASE_TIMES: [f32; 8] = [
+    RELEASE_SECONDS,
+    RELEASE_SECONDS,
+    0.080,
+    0.10,
+    0.080,
+    0.080,
+    0.10,
+    0.10,
+];
+type Reading = ([f32; 8], Instant);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Lights {
+    pub drive: f32,
+    pub bpm: f32,
+    pub pulse: f32,
+    pub sparkle: f32,
+    pub bass: [f32; 2],
+    pub treble: [f32; 2],
+}
+
+#[derive(Default)]
+pub(super) struct Rhythm {
+    bass_floor: f32,
+    bass_history: [f32; 6],
+    variation: f32,
+    cooldown: u8,
+    since_hit: u32,
+    heard_hit: bool,
+    cadence: f32,
+    lights: Lights,
+}
+
+impl Rhythm {
+    // One update per 10 ms PCM window, independent of UI refresh and pipe buffering.
+    pub fn update(&mut self, bass: f32, treble: f32) -> Lights {
+        self.since_hit += 1;
+        // Compare adjacent 30 ms windows. Relative change keeps kicks visible
+        // over sustained bass, while the moving noise floor discounts ripple.
+        self.bass_history.rotate_left(1);
+        self.bass_history[5] = bass * bass;
+        let rms = |samples: &[f32]| (samples.iter().sum::<f32>() / 3.0).sqrt();
+        let before = rms(&self.bass_history[..3]);
+        let now = rms(&self.bass_history[3..]);
+        let rise = (now - before) / (before + 0.045);
+        let threshold = 0.05 + 2.4 * self.variation;
+        self.variation += (rise.abs().min(0.25) - self.variation) * 0.025;
+        self.cooldown = self.cooldown.saturating_sub(1);
+        let hit = self.cooldown == 0 && now > 0.012 && rise > threshold;
+        if hit {
+            self.cooldown = 8;
+        }
+        self.bass_floor += (bass - self.bass_floor) * 0.065;
+        let light = &mut self.lights;
+        // Use a longer cooldown for tempo than for double-kick accents.
+        light.pulse = if hit {
+            (0.55 + (rise - threshold) * 4.0).min(1.0)
+        } else {
+            0.0
+        };
+        if hit && self.since_hit >= 22 {
+            if self.heard_hit && (25..=120).contains(&self.since_hit) {
+                let bpm = 6000.0 / self.since_hit as f32;
+                light.bpm = if light.bpm == 0.0 {
+                    bpm
+                } else {
+                    light.bpm * 0.75 + bpm * 0.25
+                };
+            }
+            self.heard_hit = true;
+            let speed = ((75.0 - self.since_hit as f32) / 32.0).clamp(0.0, 1.0);
+            self.cadence += (speed - self.cadence) * 0.48;
+            self.since_hit = 0;
+        }
+        if self.since_hit > 160 {
+            light.bpm = 0.0;
+            self.heard_hit = false;
+        }
+        if self.since_hit > 65 {
+            self.cadence *= 0.96;
+        }
+        let energy = (self.bass_floor * 16.0).min(1.0);
+        light.drive += (self.cadence * (0.45 + 0.55 * energy) - light.drive) * 0.025;
+        light.sparkle = (treble * 18.0).min(1.0);
+        *light
+    }
+}
 
 struct PendingLevels {
+    lights: Lights,
     latest: Reading,
-    peaks: [(f32, Instant); 2],
+    peaks: [(f32, Instant); 8],
 }
 
 #[derive(Clone, Default)]
 pub(super) struct MeterFeed(Arc<Mutex<Option<PendingLevels>>>);
 
 impl MeterFeed {
-    pub fn report(&self, db: [f32; 2], now: Instant) -> bool {
-        let levels = db.map(scale);
+    #[cfg(test)]
+    fn report(&self, db: [f32; 2], now: Instant) -> bool {
+        self.report_audio(db, Lights::default(), now)
+    }
+
+    pub fn report_audio(&self, db: [f32; 2], lights: Lights, now: Instant) -> bool {
+        let [left, right] = db.map(scale);
+        let levels = [
+            left,
+            right,
+            lights.pulse,
+            lights.sparkle,
+            lights.bass[0],
+            lights.bass[1],
+            lights.treble[0],
+            lights.treble[1],
+        ];
         let mut pending = self.0.lock().unwrap();
         // Request just one repaint until the UI takes this batch.
         let needs_repaint = pending.is_none();
         let batch = pending.get_or_insert_with(|| PendingLevels {
+            lights,
             latest: (levels, now),
             peaks: levels.map(|level| (level, now)),
         });
+        batch.lights = lights;
         batch.latest = (levels, now);
         // Keep short hits even when several readings arrive before the next paint.
         for ((peak, time), level) in batch.peaks.iter_mut().zip(levels) {
@@ -56,6 +163,7 @@ pub(super) struct VuMeters {
     feed: Option<MeterFeed>,
     target: Option<Reading>,
     needles: [f32; 2],
+    pub lights: Lights,
     last_frame: Option<Instant>,
 }
 
@@ -78,6 +186,8 @@ impl VuMeters {
 
     fn animate(&mut self, now: Instant) -> Option<Duration> {
         let peaks = if let Some(batch) = self.feed.as_ref().and_then(MeterFeed::take) {
+            self.lights.drive = batch.lights.drive;
+            self.lights.bpm = batch.lights.bpm;
             self.target = Some(batch.latest);
             batch.peaks.map(|(peak, time)| {
                 if now.saturating_duration_since(time) < PEAK_MAX_AGE {
@@ -87,27 +197,47 @@ impl VuMeters {
                 }
             })
         } else {
-            [0.0; 2]
+            [0.0; 8]
         };
         self.target = self
             .target
             .filter(|(_, time)| now.saturating_duration_since(*time) < STALE_AFTER);
-        let targets = self.target.map_or([0.0; 2], |(levels, _)| levels);
+        if self.target.is_none() {
+            self.lights = Lights::default();
+        }
+        let targets = self.target.map_or([0.0; 8], |(levels, _)| levels);
         let elapsed = self
             .last_frame
             .replace(now)
             .map_or(FRAME_INTERVAL, |time| now.saturating_duration_since(time));
-        let release = (-elapsed.as_secs_f32() / RELEASE_SECONDS).exp();
         let mut moving = false;
-        for ((needle, target), peak) in self.needles.iter_mut().zip(targets).zip(peaks) {
-            let delta = *needle - target;
+        let [left, right] = &mut self.needles;
+        let [bl, br] = &mut self.lights.bass;
+        let [tl, tr] = &mut self.lights.treble;
+        let values = [
+            left,
+            right,
+            &mut self.lights.pulse,
+            &mut self.lights.sparkle,
+            bl,
+            br,
+            tl,
+            tr,
+        ];
+        for (((value, target), peak), seconds) in values
+            .into_iter()
+            .zip(targets)
+            .zip(peaks)
+            .zip(RELEASE_TIMES)
+        {
+            let delta = *value - target;
             let level = if delta < 0.002 {
                 target
             } else {
-                target + delta * release
+                target + delta * (-elapsed.as_secs_f32() / seconds).exp()
             };
-            *needle = level.max(peak);
-            moving |= *needle > target;
+            *value = level.max(peak);
+            moving |= *value > target;
         }
         if moving {
             Some(FRAME_INTERVAL)
@@ -123,16 +253,39 @@ impl VuMeters {
         if let Some(delay) = self.animate(Instant::now()) {
             ui.ctx().request_repaint_after(delay);
         }
-        for ((label, tooltip), level) in [
-            ("VU G", "Canal gauche · niveau RMS en dBFS"),
-            ("VU D", "Canal droit · niveau RMS en dBFS"),
-        ]
-        .into_iter()
-        .zip(self.needles)
-        {
-            meter(ui, label, tooltip, level);
-        }
+        left_meter(ui, self.needles[0]);
+        right_meter(ui, self.needles[1]);
     }
+}
+
+const METER_SIZE: Vec2 = Vec2::new(108.0, 38.0);
+
+fn left_meter(ui: &mut Ui, level: f32) {
+    meter(
+        ui,
+        tr("VU G"),
+        tr("Canal gauche · niveau RMS en dBFS"),
+        level,
+    );
+}
+
+fn right_meter(ui: &mut Ui, level: f32) {
+    meter(
+        ui,
+        tr("VU D"),
+        tr("Canal droit · niveau RMS en dBFS"),
+        level,
+    );
+}
+
+pub(super) fn with_timeline(ui: &mut Ui, [left, right]: [f32; 2], timeline: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = METER_SIZE.y;
+        left_meter(ui, left);
+        let width = (ui.available_width() - METER_SIZE.x - ui.spacing().item_spacing.x).max(0.0);
+        ui.allocate_ui(Vec2::new(width, METER_SIZE.y), timeline);
+        right_meter(ui, right);
+    });
 }
 
 fn scale(db: f32) -> f32 {
@@ -171,8 +324,7 @@ fn meter(ui: &mut Ui, label: &str, tooltip: &str, level: f32) {
         )
     };
 
-    let size = Vec2::new(108.0, ui.spacing().interact_size.y);
-    let (slot, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (slot, response) = ui.allocate_exact_size(METER_SIZE, Sense::hover());
     response.on_hover_text(tooltip);
     let bezel = slot.expand2(Vec2::new(0.0, f32::from(PLAYBACK_PADDING) - 2.0));
     let painter = ui.painter_at(bezel);
@@ -254,6 +406,62 @@ mod tests {
     use crate::desktop::appearance::{SystemPalettes, Theme, apply};
 
     #[test]
+    fn resolves_double_kicks_over_loud_bass_without_retriggering_on_sustain() {
+        let mut rhythm = Rhythm::default();
+        let mut hits = Vec::new();
+        for tick in 0..400 {
+            let kick = tick >= 100 && matches!(tick % 50, 0..=4 | 10..=14);
+            let bass = if kick { 0.47 } else { 0.40 };
+            let pulse = rhythm.update(bass, 0.3).pulse;
+            if tick >= 100 && pulse > 0.5 {
+                hits.push(tick);
+            }
+        }
+        assert_eq!(hits.len(), 12);
+        for (i, tick) in hits.into_iter().enumerate() {
+            let onset = 100 + i / 2 * 50 + i % 2 * 10;
+            assert!((onset..=onset + 2).contains(&tick));
+        }
+        assert!((rhythm.lights.bpm - 120.).abs() < 1.);
+        for tick in 0..200 {
+            let level = 0.4 + 0.012 * (tick as f32 * 0.7).sin();
+            assert_eq!(rhythm.update(level, 0.3).pulse, 0.);
+        }
+    }
+
+    #[test]
+    fn estimates_tempo_from_bass_intervals_and_forgets_it_in_silence() {
+        let mut rhythm = Rhythm::default();
+        for tick in 0..400 {
+            rhythm.update(if tick % 50 == 0 { 0.25 } else { 0.0 }, 0.0);
+        }
+        assert_eq!(rhythm.lights.bpm, 120.0);
+        for _ in 0..200 {
+            rhythm.update(0.0, 0.0);
+        }
+        assert_eq!(rhythm.lights.bpm, 0.0);
+    }
+
+    #[test]
+    fn fast_kicks_build_drive_and_breaks_release_it() {
+        let mut rhythm = Rhythm::default();
+        for interval in [90, 43] {
+            for i in 0..interval * 12 {
+                rhythm.update(if i % interval < 10 { 0.25 } else { 0.001 }, 0.0);
+            }
+            if interval == 90 {
+                assert!(rhythm.lights.drive < 0.1);
+            }
+        }
+        assert!(rhythm.lights.drive > 0.7);
+        assert!(rhythm.update(0.25, 0.05).pulse > 0.9);
+        for _ in 0..300 {
+            rhythm.update(0.0, 0.0);
+        }
+        assert!(rhythm.lights.drive < 0.02 && rhythm.lights.pulse < 0.01);
+    }
+
+    #[test]
     fn meter_faces_follow_theme_brightness_and_keep_visible_red_ticks() {
         let ctx = eframe::egui::Context::default();
         let system = SystemPalettes::default();
@@ -313,6 +521,35 @@ mod tests {
         meters.animate(start + Duration::from_millis(500));
         assert_eq!(meters.animate(start + Duration::from_millis(516)), None);
         assert_eq!(meters.levels(), [0.0; 2]);
+    }
+
+    #[test]
+    fn short_hits_light_up_with_the_needles_but_fade_more_gently() {
+        let mut meters = VuMeters::default();
+        let feed = meters.start();
+        let mut rhythm = Rhythm::default();
+        let start = Instant::now();
+        for _ in 0..30 {
+            rhythm.update(0.0, 0.0);
+        }
+        rhythm.update(0.20, 0.0);
+        for _ in 0..10 {
+            rhythm.update(0.0, 0.0);
+        }
+        // A second kick inside the tempo detector's cooldown, then silence before paint.
+        feed.report_audio([0.0; 2], rhythm.update(0.20, 0.10), start);
+        feed.report_audio(
+            [-90.0; 2],
+            rhythm.update(0.0, 0.0),
+            start + Duration::from_millis(10),
+        );
+        meters.animate(start + FRAME_INTERVAL);
+        assert_eq!(meters.levels(), [1.0; 2]);
+        assert_eq!([meters.lights.pulse, meters.lights.sparkle], [1.0; 2]);
+        meters.animate(start + FRAME_INTERVAL * 2);
+        for value in [meters.lights.pulse, meters.lights.sparkle] {
+            assert!(value > meters.levels()[0] && value < 1.0);
+        }
     }
 
     #[test]

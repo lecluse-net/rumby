@@ -3,6 +3,22 @@ use std::process::Command;
 pub fn command(program: &str) -> Command {
     #[cfg(not(windows))]
     {
+        #[cfg(target_os = "macos")]
+        if matches!(program, "ffmpeg" | "ffprobe") {
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(bin) = exe.parent()
+                && bin.join(program).is_file()
+            {
+                return Command::new(bin.join(program));
+            }
+            // Finder does not inherit the user's interactive shell PATH.
+            for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+                let path = std::path::Path::new(dir).join(program);
+                if path.is_file() {
+                    return Command::new(path);
+                }
+            }
+        }
         Command::new(program)
     }
     #[cfg(windows)]
@@ -67,7 +83,11 @@ mod desktop_paths {
     }
 
     pub fn config_root() -> Option<PathBuf> {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        {
+            absolute_env("HOME").map(|home| home.join("Library/Application Support"))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             absolute_env("XDG_CONFIG_HOME")
                 .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
@@ -79,7 +99,11 @@ mod desktop_paths {
     }
 
     pub fn cache_root() -> Option<PathBuf> {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        {
+            absolute_env("HOME").map(|home| home.join("Library/Caches"))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             absolute_env("XDG_CACHE_HOME")
                 .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))

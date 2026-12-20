@@ -43,6 +43,8 @@ impl std::fmt::Display for EmbyHttpError {
 impl std::error::Error for EmbyHttpError {}
 
 pub enum Source {
+    #[cfg(feature = "desktop")]
+    Remote(String, String),
     Emby(String),
     File(PathBuf),
 }
@@ -70,6 +72,8 @@ impl Source {
     #[cfg(feature = "desktop")]
     pub fn open(&self) -> Result<Input> {
         match self {
+            #[cfg(feature = "desktop")]
+            Self::Remote(source, id) => crate::desktop::sources::resolve(source, id)?.open(),
             Self::File(path) => Ok(Input {
                 reader: Box::new(File::open(path).map_err(|err| {
                     io::Error::new(err.kind(), format!("{} ({err})", path.display()))
@@ -240,13 +244,7 @@ impl Emby {
         curl
     }
 
-    pub fn stream_command(&self, uri: &str) -> Command {
-        let mut curl = self.curl(uri, READ_CONNECT_TIMEOUT);
-        // A slow transfer is fine as long as it keeps making progress.
-        curl.args(["--speed-limit", "1", "--speed-time", "45", "--header", "@-"]);
-        curl
-    }
-
+    #[cfg(feature = "desktop")]
     fn curl(&self, uri: &str, connect_timeout: &str) -> Command {
         let url = format!("{}{uri}", self.base);
         let mut curl = crate::platform::command("curl");
@@ -271,6 +269,7 @@ impl Emby {
         curl
     }
 
+    #[cfg(feature = "desktop")]
     pub fn request(&self, mut command: Command) -> io::Result<Process> {
         let mut response = Process::start(&mut command)?;
         // Provide the header on stdin so the token stays out of the command line.
@@ -301,5 +300,103 @@ mod tests {
         );
         assert!(args.windows(2).any(|pair| pair == ["--max-time", "90"]));
         assert!(!args.contains(&"--speed-time"));
+    }
+}
+
+/// Only the local relay address and opaque item IDs reach command lines.
+#[derive(Clone)]
+pub struct Request {
+    pub url: String,
+    pub header: Option<String>,
+}
+
+impl Request {
+    pub fn command(&self) -> Command {
+        let mut curl = crate::platform::command("curl");
+        curl.env_remove("EMBY_TOKEN")
+            .args([
+                "--disable",
+                "--silent",
+                "--fail",
+                "--globoff",
+                "--proto",
+                "=http,https",
+                "--connect-timeout",
+                READ_CONNECT_TIMEOUT,
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "45",
+                "--config",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        curl
+    }
+
+    pub fn start(&self, mut command: Command) -> io::Result<Process> {
+        let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        if self.url.chars().any(char::is_control)
+            || self
+                .header
+                .as_ref()
+                .is_some_and(|s| s.chars().any(char::is_control))
+        {
+            return Err(io::Error::other("Adresse ou authentification invalide."));
+        }
+        let mut child = Process::start(&mut command)?;
+        let mut stdin = child.0.stdin.take().unwrap();
+        writeln!(stdin, "url = \"{}\"", quote(&self.url))?;
+        if let Some(header) = &self.header {
+            writeln!(stdin, "header = \"{}\"", quote(header))?;
+        }
+        Ok(child)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn open(&self) -> Result<Input> {
+        let mut download = self.start(self.command())?;
+        Ok(Input {
+            reader: Box::new(download.0.stdout.take().unwrap()),
+            _download: Some(download),
+        })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn json(&self) -> Result<serde_json::Value> {
+        let mut command = self.command();
+        command.args([
+            "--max-time",
+            "90",
+            "--header",
+            "Accept: application/json",
+            "--write-out",
+            "\n%{http_code}",
+        ]);
+        let mut child = self.start(command)?;
+        let mut bytes = Vec::new();
+        const LIMIT: u64 = 32 * 1024 * 1024;
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Réponse trop volumineuse.".into());
+        }
+        let status = child.0.wait()?;
+        let (body, code) = bytes.split_at(bytes.len().saturating_sub(3));
+        if !status.success() || !code.starts_with(b"2") {
+            return Err(format!(
+                "Connexion impossible (HTTP {}, {status}).",
+                String::from_utf8_lossy(code)
+            )
+            .into());
+        }
+        serde_json::from_slice(body)
+            .map_err(|_| "Réponse JSON invalide. Vérifier l’adresse du serveur.".into())
     }
 }

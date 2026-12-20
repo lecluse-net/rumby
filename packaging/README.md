@@ -1,5 +1,9 @@
 # Construire les paquets Rumby
 
+## macOS
+
+[Créer et tester le DMG sur Mac Intel ou Apple Silicon](macos/README.md).
+
 ## Debian
 
 Compiler en release avec Rust 1.97.1 ou plus récent, dans Debian 13 pour obtenir un binaire compatible avec sa glibc. Puis générer le paquet depuis la racine du projet.

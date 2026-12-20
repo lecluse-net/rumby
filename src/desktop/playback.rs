@@ -1,4 +1,4 @@
-#[cfg(not(windows))]
+use crate::desktop::i18n::{msg, tr};
 use std::io::Write;
 use std::io::{BufRead, BufReader, Read};
 #[cfg(not(windows))]
@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use super::Message;
 use super::library::{Server, Track, TrackSource};
-use super::meters::{MeterFeed, VuMeters};
+use super::meters::{MeterFeed, Rhythm, VuMeters};
 use crate::Result;
 #[cfg(windows)]
 use crate::audio::windows::Backend;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use crate::{Process, audio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -45,6 +45,8 @@ impl OutputRate {
 #[serde(default)]
 pub struct Settings {
     pub(super) rate: OutputRate,
+    pub gapless: bool,
+    pub effects: crate::audio::Effects,
     pub target: String,
     pub shared: bool,
     #[cfg(windows)]
@@ -54,10 +56,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             rate: OutputRate::Fixed(192_000),
+            #[cfg(target_os = "macos")]
+            rate: OutputRate::Source,
             #[cfg(windows)]
             rate: OutputRate::DEVICE_MAX,
+            gapless: true,
+            effects: Default::default(),
             target: String::new(),
             shared: false,
             #[cfg(windows)]
@@ -79,7 +85,7 @@ pub struct Technical {
 pub struct Playback {
     ctx: Context,
     active: Option<Active>,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     clock_hold: Option<ClockHold>,
     pub duration: f64,
     pub technical: Option<Technical>,
@@ -89,14 +95,14 @@ pub struct Playback {
     clock: Option<(f64, Instant)>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct ClockHold {
     rate: u32,
     target: String,
     child: Process,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl ClockHold {
     fn prepare(hold: &mut Option<Self>, rate: u32, target: &str) -> Result<()> {
         if let Some(current) = hold
@@ -119,13 +125,18 @@ impl ClockHold {
 
 struct Active {
     child: Child,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     target: String,
     #[cfg(windows)]
     _job: Job,
     events: Receiver<(Event, Instant)>,
     diagnostic: Option<String>,
     status: Option<ExitStatus>,
+    ready: bool,
+    generation: u64,
+    upcoming: Option<TrackSource>,
+    joined: Option<TrackSource>,
+    origin: f64,
 }
 
 enum Event {
@@ -138,7 +149,7 @@ impl Playback {
         Self {
             ctx: ctx.clone(),
             active: None,
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             clock_hold: None,
             duration: 0.0,
             technical: None,
@@ -157,6 +168,16 @@ impl Playback {
         position: f64,
         wake: &Sender<Message>,
     ) -> Result<()> {
+        if let Some(active) = &mut self.active
+            && active.joined.take().as_ref() == Some(&track.source)
+            && position == 0.
+        {
+            self.duration = track.duration;
+            self.technical = None;
+            self.offset = 0.;
+            self.clock = Some((0., Instant::now()));
+            return Ok(());
+        }
         self.stop_child();
         self.paused = false;
         self.duration = track.duration;
@@ -164,22 +185,28 @@ impl Playback {
         self.offset = position;
 
         // Keep using this executable if a rebuild replaces its on-disk path.
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let mut command = Command::new("/proc/self/exe");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut command = Command::new(std::env::current_exe()?);
         match &track.source {
+            TrackSource::Remote(source, id) => {
+                command
+                    .args(["remote", source, id])
+                    .env_remove("EMBY_TOKEN");
+            }
             TrackSource::File(path) => {
                 command.arg("file").arg(path).env_remove("EMBY_TOKEN");
             }
             TrackSource::Emby(id) => {
-                let server = server.ok_or("Connecter le lecteur à Emby.")?;
+                let server = server.ok_or(tr("Connecter le lecteur à Emby."))?;
                 command
                     .args(["emby", id])
                     .env("EMBY_URL", &server.emby.base)
                     .env("EMBY_TOKEN", &server.emby.token);
             }
         }
+        command.env("RUMBY_EFFECTS", serde_json::to_string(&settings.effects)?);
         match settings.rate {
             OutputRate::Fixed(rate) => {
                 command.args(["--rate", &rate.to_string()]);
@@ -193,12 +220,12 @@ impl Playback {
         if !settings.target.is_empty() {
             command.args(["--target", &settings.target]);
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         if settings.shared {
             command.arg("--shared");
         }
-        if position > 0.0 {
-            command.args(["--start", &format!("{position:.6}")]);
+        if self.offset > 0.0 {
+            command.args(["--start", &format!("{:.6}", self.offset)]);
         }
         command
             .args(["--events", "--meter"])
@@ -226,13 +253,18 @@ impl Playback {
         let stderr = child.stderr.take().unwrap();
         self.active = Some(Active {
             child,
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             target: settings.target.clone(),
             #[cfg(windows)]
             _job: job,
             events,
             diagnostic: None,
             status: None,
+            ready: cfg!(windows),
+            generation: 0,
+            upcoming: None,
+            joined: None,
+            origin: position,
         });
         read_events(
             stdout,
@@ -246,6 +278,36 @@ impl Playback {
         Ok(())
     }
 
+    pub fn preload(&mut self, track: Option<&Track>) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if !active.ready || active.joined.is_some() {
+            return;
+        }
+        let source = track.map(|t| &t.source);
+        if active.upcoming.as_ref() == source {
+            return;
+        }
+        active.generation += 1;
+        active.upcoming = source.cloned();
+        if let Some(stdin) = active.child.stdin.as_mut()
+            && let Ok(line) = serde_json::to_string(&(active.generation, source))
+        {
+            let _ = writeln!(stdin, "{line}");
+        }
+    }
+
+    pub fn discard_unclaimed_join(&mut self) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.joined.is_some())
+        {
+            self.stop()
+        }
+    }
+
     pub fn poll(&mut self) -> Option<Result<()>> {
         let active = self.active.as_mut()?;
         let disconnected = loop {
@@ -253,6 +315,17 @@ impl Playback {
                 Ok((Event::Stdout(line), received_at)) => {
                     let words: Vec<_> = line.split_whitespace().collect();
                     match words.as_slice() {
+                        ["@join", generation, seconds] => {
+                            if generation.parse::<u64>().ok() != Some(active.generation)
+                                || active.upcoming.is_none()
+                            {
+                                self.stop_child();
+                            } else {
+                                active.joined = active.upcoming.take();
+                                active.origin = -seconds.parse::<f64>().unwrap_or_default();
+                            }
+                            return Some(Ok(()));
+                        }
                         ["@source", _, _, _, _, duration] => {
                             if let Ok(duration) = duration.parse::<f64>()
                                 && duration.is_finite()
@@ -282,15 +355,17 @@ impl Playback {
                             });
                         }
                         #[cfg(not(windows))]
-                        ["@output", rate, _, _] => {
-                            if let Some(mut ready) = active.child.stdin.take() {
+                        ["@output", _rate, _, _] => {
+                            if let Some(ready) = active.child.stdin.as_mut() {
                                 let prepare = (|| -> Result<()> {
+                                    #[cfg(not(target_os = "macos"))]
                                     ClockHold::prepare(
                                         &mut self.clock_hold,
-                                        rate.parse()?,
+                                        _rate.parse()?,
                                         &active.target,
                                     )?;
                                     ready.write_all(b"\n")?;
+                                    active.ready = true;
                                     Ok(())
                                 })();
                                 if let Err(error) = prepare {
@@ -304,7 +379,7 @@ impl Playback {
                                 && rate > 0
                             {
                                 self.clock = Some((
-                                    self.offset + ticks as f64 / f64::from(rate),
+                                    (active.origin + ticks as f64 / f64::from(rate)).max(0.),
                                     received_at,
                                 ));
                             }
@@ -346,7 +421,7 @@ impl Playback {
         } else {
             Some(Err(active
                 .diagnostic
-                .unwrap_or_else(|| format!("Lecture interrompue ({status})."))
+                .unwrap_or_else(|| msg!("Lecture interrompue ({status}).", [status]))
                 .into()))
         }
     }
@@ -376,7 +451,7 @@ impl Playback {
     }
 
     pub fn release_clock(&mut self) {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             self.clock_hold = None;
         }
@@ -421,21 +496,30 @@ fn read_events(
     meter: Option<(MeterFeed, Context)>,
 ) -> std::io::Result<()> {
     thread::Builder::new().spawn(move || {
+        let mut rhythm = Rhythm::default();
         for line in BufReader::new(input).lines().map_while(|line| line.ok()) {
             if let Some((feed, ctx)) = &meter
                 && let Some(levels) = line.strip_prefix("@levels ")
             {
-                if let Some((left, right)) = levels.split_once(' ')
-                    && let (Ok(left), Ok(right)) = (left.parse::<f32>(), right.parse::<f32>())
-                    && left.is_finite()
-                    && right.is_finite()
-                    && feed.report([left, right], Instant::now())
-                {
-                    ctx.request_repaint_of(ViewportId::ROOT);
+                let mut fields = levels.split_whitespace();
+                let mut number = || fields.next()?.parse::<f32>().ok().filter(|x| x.is_finite());
+                if let (Some(left), Some(right)) = (number(), number()) {
+                    let bass = number().unwrap_or_default().clamp(0.0, 1.0);
+                    let treble = number().unwrap_or_default().clamp(0.0, 1.0);
+                    let mut lights = rhythm.update(bass, treble);
+                    let [bl, tl, br, tr] = [number(), number(), number(), number()];
+                    // A soft knee keeps loud passages responsive. Older workers
+                    // only supply the two combined bands.
+                    let level = |value: f32, knee: f32| value.max(0.) / (value.max(0.) + knee);
+                    lights.bass = [bl, br].map(|v| level(v.unwrap_or(bass), 0.065));
+                    lights.treble = [tl, tr].map(|v| level(v.unwrap_or(treble), 0.021));
+                    if feed.report_audio([left, right], lights, Instant::now()) {
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
                 }
                 continue;
             }
-            let output_ready = line.starts_with("@output ");
+            let output_ready = line.starts_with("@output ") || line.starts_with("@join ");
             if send.send((event(line), Instant::now())).is_err() {
                 return;
             }
@@ -468,7 +552,9 @@ mod tests {
         let (send, events) = mpsc::channel();
         let (wake, messages) = mpsc::channel();
         read_events(
-            Cursor::new(b"@levels -8 -24\n@levels NaN 0\n@clock 48000 960\n"),
+            Cursor::new(
+                b"@levels -8 -24 0.1 0.04 0.14 0 0 0.056\n@levels NaN 0\n@clock 48000 960\n",
+            ),
             send,
             wake,
             Event::Stdout,
@@ -492,20 +578,23 @@ mod tests {
         ));
         let _ = ctx.run_ui(Default::default(), |ui| meters.show(ui));
         assert_eq!(meters.levels(), [0.8, 0.4]);
+        assert!(meters.lights.bass[0] > 0.6 && meters.lights.treble[1] > 0.6);
+        assert_eq!([meters.lights.bass[1], meters.lights.treble[0]], [0.; 2]);
+        assert!(meters.lights.sparkle > 0.0 && meters.lights.pulse > 0.0);
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Deserialize)]
 struct PipeWireObject {
     info: Option<PipeWireInfo>,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Deserialize)]
 struct PipeWireInfo {
     props: Option<PipeWireProperties>,
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Deserialize)]
 struct PipeWireProperties {
     #[serde(rename = "media.class")]
@@ -516,7 +605,7 @@ struct PipeWireProperties {
     description: Option<String>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn outputs() -> Result<Vec<(String, String)>> {
     let output = Command::new("timeout")
         .args(["4", "pw-dump"])
@@ -540,6 +629,9 @@ pub fn outputs() -> Result<Vec<(String, String)>> {
     sinks.sort_by(|a, b| a.1.cmp(&b.1));
     Ok(sinks)
 }
+
+#[cfg(target_os = "macos")]
+pub use crate::audio::macos::outputs;
 
 #[cfg(windows)]
 struct Job(std::os::windows::io::OwnedHandle);
@@ -574,7 +666,7 @@ impl Job {
             }
             child
                 .stdin
-                .take()
+                .as_mut()
                 .ok_or("Canal du lecteur Windows indisponible.")?
                 .write_all(b"\n")?;
             Ok(job)

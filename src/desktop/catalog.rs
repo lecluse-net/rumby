@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,13 +16,13 @@ use crate::source::EmbyHttpError;
 
 const SYNC_PAGE_SIZE: usize = 500;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Catalog {
-    artists: Vec<Item>,
-    albums: Vec<Item>,
-    tracks: Vec<Item>,
-    playlists: Vec<Item>,
-    playlist_tracks: BTreeMap<String, Vec<Item>>,
+    pub(super) artists: Vec<Item>,
+    pub(super) albums: Vec<Item>,
+    pub(super) tracks: Vec<Item>,
+    pub(super) playlists: Vec<Item>,
+    pub(super) playlist_tracks: BTreeMap<String, Vec<Item>>,
     #[serde(default)]
     cover_fallbacks: BTreeMap<String, CoverKey>,
 }
@@ -51,8 +52,9 @@ impl Catalog {
                     Some(folder),
                     stopped,
                     |done, total| {
-                        progress(format!(
+                        progress(msg!(
                             "Importation Emby · {name} · {} titres",
+                            [name],
                             tally(done, total)
                         ));
                     },
@@ -65,7 +67,7 @@ impl Catalog {
             }
         } else {
             catalog.tracks = all(server, query, stopped, |done, total| {
-                progress(format!("Importation Emby · {} titres", tally(done, total)));
+                progress(msg!("Importation Emby · {} titres", [], tally(done, total)));
             })?;
         }
         if folders.is_none() || !catalog.tracks.is_empty() {
@@ -78,7 +80,7 @@ impl Catalog {
         let allowed = folders.map(|_| catalog.track_ids());
         (catalog.playlists, catalog.playlist_tracks) =
             fetch_playlists(server, allowed.as_ref(), stopped, |done, total| {
-                progress(format!("Playlists Emby · {} titres", tally(done, total)))
+                progress(msg!("Playlists Emby · {} titres", [], tally(done, total)))
             })?;
         inherit_album_tags(&catalog.albums, &mut catalog.tracks);
         catalog.cover_fallbacks = attach_album_covers(
@@ -476,7 +478,7 @@ fn all_in_folder(
     let mut seen_ids = HashSet::new();
     loop {
         if stopped.load(Ordering::Relaxed) {
-            return Err("Synchronisation interrompue.".into());
+            return Err(tr("Synchronisation interrompue.").into());
         }
         let Page {
             items: page,
@@ -486,7 +488,7 @@ fn all_in_folder(
         if count == 0 {
             if total.is_some_and(|total| start < total) {
                 return Err(
-                    "Emby a interrompu la pagination avant la fin de la collection.".into(),
+                    tr("Emby a interrompu la pagination avant la fin de la collection.").into(),
                 );
             }
             break;
@@ -498,7 +500,7 @@ fn all_in_folder(
         if previous_page.as_ref() == Some(&keys)
             && (!ordered_duplicates || total.is_none() || keys.iter().any(|(_, id)| id.is_some()))
         {
-            return Err("Emby a répété la même page du catalogue.".into());
+            return Err(tr("Emby a répété la même page du catalogue.").into());
         }
         previous_page = Some(keys);
         items.extend(
@@ -512,10 +514,10 @@ fn all_in_folder(
         }
     }
     if !ordered_duplicates && items.len() != start {
-        return Err(
-            "Emby a modifié le catalogue pendant l’importation. La synchronisation sera réessayée."
-                .into(),
-        );
+        return Err(tr(
+            "Emby a modifié le catalogue pendant l’importation. La synchronisation sera réessayée.",
+        )
+        .into());
     }
     if let Query::Tracks {
         quality: Some(quality),
@@ -534,12 +536,32 @@ pub struct Cache {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(super) fn fixture(path: PathBuf) -> Self {
+        Self { path, scope: None }
+    }
+
     pub fn for_server(server: &Server) -> Result<Self> {
-        let root = crate::platform::cache_root().ok_or("Dossier du cache local introuvable.")?;
+        let root =
+            crate::platform::cache_root().ok_or(tr("Dossier du cache local introuvable."))?;
         Ok(Self {
             path: root
                 .join("rumby")
                 .join(format!("catalog-{}.sqlite3", server.account_key())),
+            scope: None,
+        })
+    }
+
+    pub(super) fn shared(id: Option<&str>) -> Result<Self> {
+        let root =
+            crate::platform::cache_root().ok_or(tr("Dossier du cache local introuvable."))?;
+        Ok(Self {
+            path: root.join("rumby").join(match id {
+                Some(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    format!("catalog-{id}.sqlite3")
+                }
+                _ => "catalog.sqlite3".into(),
+            }),
             scope: None,
         })
     }
@@ -568,10 +590,14 @@ impl Cache {
         Ok(db)
     }
 
-    pub fn load(&self) -> Result<Option<Catalog>> {
+    pub(super) fn index(&self) -> Result<Connection> {
         let db = self.open()?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS tracks (
+                source TEXT NOT NULL, id BLOB NOT NULL, stamp TEXT NOT NULL,
+                data BLOB NOT NULL, PRIMARY KEY (source,id)
+             );
              CREATE TABLE IF NOT EXISTS snapshot (
                 id INTEGER PRIMARY KEY CHECK (id = 1), data BLOB NOT NULL
              );
@@ -585,6 +611,11 @@ impl Cache {
                 id TEXT PRIMARY KEY, data BLOB NOT NULL
              );",
         )?;
+        Ok(db)
+    }
+
+    pub fn load(&self) -> Result<Option<Catalog>> {
+        let db = self.index()?;
         let row: Option<Vec<u8>> = match &self.scope {
             Some(scope) => db.query_row(
                 "SELECT data FROM scoped_snapshot WHERE scope = ?1",
@@ -718,14 +749,15 @@ impl Cache {
             for worker in workers {
                 worker
                     .join()
-                    .map_err(|_| "Importation des pochettes interrompue.")??;
+                    .map_err(|_| tr("Importation des pochettes interrompue."))??;
             }
             Ok::<(), Box<dyn std::error::Error>>(())
         })?;
         let failed = failed.load(Ordering::Relaxed);
         if failed > 0 {
-            return Err(format!(
-                "{failed} pochettes seront réessayées à la prochaine synchronisation."
+            return Err(msg!(
+                "{failed} pochettes seront réessayées à la prochaine synchronisation.",
+                [failed]
             )
             .into());
         }

@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,9 +6,21 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Color32, Context, Rect, Stroke, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 
+pub(super) fn install_fonts(ctx: &Context) {
+    // Hack ships with egui and covers arrows and status marks missing from Ubuntu Light.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("Hack".into());
+    ctx.set_fonts(fonts);
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Theme {
+    Artwork,
     SystemDark,
     SystemLight,
     SolarizedDark,
@@ -29,7 +42,8 @@ pub(super) enum Theme {
 }
 
 impl Theme {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
+        Self::Artwork,
         Self::Rumby,
         Self::SystemDark,
         Self::SystemLight,
@@ -50,28 +64,30 @@ impl Theme {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Artwork => tr("Couleurs de la pochette"),
             Self::Rumby => "Rumby",
-            Self::SystemDark => "Sombre système",
-            Self::SystemLight => "Clair système",
-            Self::SolarizedDark => "Solarized sombre",
-            Self::SolarizedLight => "Solarized clair",
+            Self::SystemDark => tr("Sombre système"),
+            Self::SystemLight => tr("Clair système"),
+            Self::SolarizedDark => tr("Solarized sombre"),
+            Self::SolarizedLight => tr("Solarized clair"),
             Self::Nord => "Nord",
             Self::Dracula => "Dracula",
-            Self::GruvboxDark => "Gruvbox sombre",
-            Self::GruvboxLight => "Gruvbox clair",
+            Self::GruvboxDark => tr("Gruvbox sombre"),
+            Self::GruvboxLight => tr("Gruvbox clair"),
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::TokyoNight => "Tokyo Night",
             Self::OneDark => "One Dark",
             Self::RosePineDawn => "Rosé Pine Dawn",
-            Self::GitHubLight => "GitHub clair",
-            Self::FlexokiLight => "Flexoki clair",
+            Self::GitHubLight => tr("GitHub clair"),
+            Self::FlexokiLight => tr("Flexoki clair"),
         }
     }
 
     pub fn palette(self, system: &SystemPalettes) -> Palette {
         // Background, panel, control, text, muted, accent, link, warning.
         let (dark, colors) = match self {
+            Self::Artwork => return system.artwork,
             Self::Rumby => return Palette::RUMBY,
             Self::SystemDark => return system.dark,
             Self::SystemLight => return system.light,
@@ -204,6 +220,26 @@ fn readable(color: Color32, text: Color32, background: Color32) -> Color32 {
 }
 
 impl Palette {
+    fn dark_variant(self) -> Self {
+        if self.dark {
+            return self;
+        }
+        let tint = |base: u32, amount| rgb(base).lerp_to_gamma(self.accent, amount);
+        Self::from_colors(
+            true,
+            [
+                tint(0x090a10, 0.06),
+                tint(0x101117, 0.10),
+                tint(0x24252b, 0.16),
+                rgb(0xfafafa),
+                rgb(0xbfc2cb),
+                self.accent.lerp_to_gamma(Color32::WHITE, 0.38),
+                self.link,
+                self.warning,
+            ],
+        )
+    }
+
     pub const RUMBY: Self = Self {
         dark: true,
         background: rgb(0x16101e),
@@ -268,13 +304,64 @@ impl Palette {
     }
 }
 
+// Prefer a dominant saturated colour over black borders or white lettering.
+pub(super) fn artwork_palette(image: &egui::ColorImage) -> Palette {
+    let mut bins = [[0u32; 4]; 512];
+    for pixel in image
+        .pixels
+        .iter()
+        .step_by(image.pixels.len().div_ceil(4096).max(1))
+    {
+        let [r, g, b, a] = pixel.to_array();
+        if a < 200 {
+            continue;
+        }
+        let weight = u32::from(r.max(g).max(b) - r.min(g).min(b));
+        let bin =
+            &mut bins[usize::from(r >> 5) * 64 + usize::from(g >> 5) * 8 + usize::from(b >> 5)];
+        for (sum, c) in bin.iter_mut().zip([r, g, b, 1]) {
+            *sum += u32::from(c) * weight
+        }
+    }
+    let [r, g, b, n] = bins.into_iter().max_by_key(|v| v[3]).unwrap();
+    if n == 0 {
+        return Palette::RUMBY;
+    }
+    let tone = Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
+    let tint = |strength| rgb(0x101116).lerp_to_gamma(tone, strength);
+    let accent = tone.lerp_to_gamma(Color32::WHITE, 0.36);
+    Palette::from_colors(
+        true,
+        [
+            tint(0.10),
+            tint(0.16),
+            tint(0.25),
+            rgb(0xfafafa),
+            rgb(0xbfc4ce),
+            accent,
+            accent,
+            rgb(0xffcc88),
+        ],
+    )
+}
+
 pub(super) fn palette(ui: &Ui) -> Palette {
     ui.ctx()
-        .data(|data| data.get_temp(egui::Id::new("rumby-palette")))
+        .data(|data| data.get_temp(egui::Id::new(("rumby-palette", ui.visuals().dark_mode))))
         .unwrap_or(Palette::RUMBY)
 }
 
 pub(super) fn apply(ctx: &Context, colors: Palette) {
+    // Karaoke uses the dark style locally, even when the player is light.
+    if !colors.dark {
+        install_style(ctx, colors.dark_variant());
+    }
+    ctx.set_theme(install_style(ctx, colors));
+    ctx.request_repaint();
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+fn install_style(ctx: &Context, colors: Palette) -> egui::Theme {
     let theme = if colors.dark {
         egui::Theme::Dark
     } else {
@@ -336,14 +423,13 @@ pub(super) fn apply(ctx: &Context, colors: Palette) {
             widget.bg_stroke.color = colors.border;
         }
     }
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("rumby-palette"), colors));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(("rumby-palette", colors.dark)), colors));
     ctx.set_style_of(theme, style);
-    ctx.set_theme(theme);
-    ctx.request_repaint();
-    ctx.request_repaint_of(egui::ViewportId::ROOT);
+    theme
 }
 
 pub(super) struct SystemPalettes {
+    pub artwork: Palette,
     dark: Palette,
     light: Palette,
 }
@@ -352,6 +438,7 @@ impl Default for SystemPalettes {
     fn default() -> Self {
         // Default Qt/KDE Breeze colours, also used when KDE files are unavailable.
         Self {
+            artwork: Palette::RUMBY,
             dark: Palette::from_colors(
                 true,
                 [
@@ -384,6 +471,7 @@ impl SystemPalettes {
             read_scheme(&data, name).map_or(fallback, |text| Self::from_qt(&[&text], fallback))
         };
         let mut system = Self {
+            artwork: system.artwork,
             dark: breeze("BreezeDark", system.dark),
             light: breeze("BreezeLight", system.light),
         };
@@ -541,7 +629,8 @@ fn theme_card(
     selected: bool,
     width: f32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 92.0), egui::Sense::click());
+    let height = if width < 160. { 76. } else { 92. };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     let chrome = palette(ui);
     let painter = ui.painter_at(rect);
     let fill = if response.hovered() {
@@ -557,7 +646,7 @@ fn theme_card(
     painter.rect(rect, 7.0, fill, stroke, egui::StrokeKind::Inside);
     let preview = Rect::from_min_size(
         rect.min + egui::vec2(7.0, 7.0),
-        egui::vec2(width - 14.0, 59.0),
+        egui::vec2(width - 14.0, height - 33.),
     );
     paint_preview(&painter, preview, colors);
     painter.text(
@@ -575,15 +664,17 @@ fn theme_card(
             theme.label(),
         )
     });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_text(theme.label())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn paint_preview(paint: &egui::Painter, rect: Rect, colors: Palette) {
     paint.rect_filled(rect, 4.0, colors.background);
     let block = |x: f32, y: f32, width: f32, height: f32| {
         Rect::from_min_size(
-            rect.min + egui::vec2(rect.width() * x, y),
-            egui::vec2(rect.width() * width, height),
+            rect.min + egui::vec2(rect.width() * x, y * rect.height() / 59.),
+            egui::vec2(rect.width() * width, height * rect.height() / 59.),
         )
     };
     paint.rect_filled(block(0.0, 0.0, 1.0, 9.0), 2.0, colors.panel);
@@ -620,6 +711,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn artwork_tints_accents_and_ignores_black_borders() {
+        let mut pixels = egui::ColorImage::filled([8, 8], Color32::BLACK);
+        assert_eq!(artwork_palette(&pixels), Palette::RUMBY);
+        pixels.pixels[4..26].fill(rgb(0x2060ff));
+        let p = artwork_palette(&pixels);
+        assert!(p.accent.b() > p.accent.r());
+        assert!(contrast(p.on_accent, p.accent) >= 4.5);
+    }
+
+    #[test]
     fn qt_preferences_supply_the_active_palette_by_brightness() {
         let mut system = SystemPalettes::default();
         let fallback = system.dark;
@@ -648,17 +749,19 @@ mod tests {
     fn preset_text_roles_have_readable_contrast() {
         let system = SystemPalettes::default();
         for theme in Theme::ALL {
-            let colors = theme.palette(&system);
-            for (text, background) in [
-                (colors.text, colors.background),
-                (colors.text, colors.control),
-                (colors.text, colors.selection),
-                (colors.on_accent, colors.accent),
-                (colors.muted, colors.panel),
-                (colors.link, colors.selection),
-                (colors.highlight, colors.selection),
-            ] {
-                assert!(contrast(text, background) >= 4.5, "{}", theme.label());
+            let original = theme.palette(&system);
+            for colors in [original, original.dark_variant()] {
+                for (text, background) in [
+                    (colors.text, colors.background),
+                    (colors.text, colors.control),
+                    (colors.text, colors.selection),
+                    (colors.on_accent, colors.accent),
+                    (colors.muted, colors.panel),
+                    (colors.link, colors.selection),
+                    (colors.highlight, colors.selection),
+                ] {
+                    assert!(contrast(text, background) >= 4.5, "{}", theme.label());
+                }
             }
         }
     }

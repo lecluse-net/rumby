@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::env;
 use std::io::Write;
 #[cfg(unix)]
@@ -31,11 +32,11 @@ impl Kind {
     pub(super) fn export(self) -> Result<Option<PathBuf>> {
         let (title, filename, extension) = match self {
             Self::Configuration => (
-                "Enregistrer la configuration MCP Rumby",
+                tr("Enregistrer la configuration MCP Rumby"),
                 "rumby.mcp.json",
                 "json",
             ),
-            Self::Skill => ("Télécharger le skill Rumby", "rumby.md", "md"),
+            Self::Skill => (tr("Télécharger le skill Rumby"), "rumby.md", "md"),
         };
         let Some(path) = dialogs::save(title, filename, extension)? else {
             return Ok(None);
@@ -46,7 +47,11 @@ impl Kind {
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
         {
-            return Err(format!("Choisis un fichier se terminant par .{extension}.").into());
+            return Err(msg!(
+                "Choisis un fichier se terminant par .{extension}.",
+                [extension]
+            )
+            .into());
         }
 
         match self {
@@ -73,13 +78,13 @@ fn relay_executable() -> Result<PathBuf> {
             return Ok(replacement);
         }
     }
-    Err("Impossible de localiser le binaire Rumby pour la configuration MCP.".into())
+    Err(tr("Impossible de localiser le binaire Rumby pour la configuration MCP.").into())
 }
 
 fn configuration(executable: &Path) -> Result<Value> {
     let executable = executable
         .to_str()
-        .ok_or("Le chemin du binaire Rumby doit être en UTF-8.")?;
+        .ok_or(tr("Le chemin du binaire Rumby doit être en UTF-8."))?;
     Ok(json!({
         "mcpServers": {
             "rumby": {

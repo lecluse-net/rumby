@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,8 @@ pub struct Folder {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 pub struct Item {
+    #[serde(skip)]
+    pub(super) origin: Option<(String, TrackSource)>,
     pub id: String,
     pub name: String,
     pub album: Option<String>,
@@ -88,19 +91,19 @@ pub struct ImageTags {
 #[serde(rename_all = "PascalCase")]
 pub(super) struct MediaStream {
     #[serde(rename = "Type")]
-    kind: Option<String>,
+    pub(super) kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    codec: Option<String>,
+    pub(super) codec: Option<String>,
     #[serde(
         rename = "BitRate",
         alias = "Bitrate",
         skip_serializing_if = "Option::is_none"
     )]
-    bitrate: Option<i32>,
+    pub(super) bitrate: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    bit_depth: Option<i32>,
+    pub(super) bit_depth: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    sample_rate: Option<i32>,
+    pub(super) sample_rate: Option<i32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -248,8 +251,9 @@ impl Item {
     }
 }
 
-#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum TrackSource {
+    Remote(String, String),
     Emby(String),
     File(#[serde(with = "native_path")] PathBuf),
 }
@@ -296,6 +300,8 @@ mod native_path {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Track {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     pub source: TrackSource,
     pub playlist_item_id: Option<String>,
     pub title: String,
@@ -310,7 +316,16 @@ pub struct Track {
 impl From<&Item> for Track {
     fn from(item: &Item) -> Self {
         Self {
-            source: TrackSource::Emby(item.id.clone()),
+            source_id: item
+                .origin
+                .as_ref()
+                .map(|(key, _)| key.clone())
+                .filter(|key| !key.is_empty()),
+            source: item
+                .origin
+                .as_ref()
+                .map(|(_, source)| source.clone())
+                .unwrap_or_else(|| TrackSource::Emby(item.id.clone())),
             playlist_item_id: item.playlist_item_id.clone(),
             title: item.name.clone(),
             artist: item.artist(),
@@ -331,7 +346,11 @@ impl From<&Item> for Track {
 impl Track {
     pub fn position_in(&self, items: &[Item]) -> Option<usize> {
         let TrackSource::Emby(id) = &self.source else {
-            return None;
+            return items.iter().position(|item| {
+                item.origin.as_ref().is_some_and(|(key, source)| {
+                    source == &self.source && self.source_id.as_ref().is_none_or(|v| v == key)
+                })
+            });
         };
         if let Some(entry_id) = &self.playlist_item_id
             && let Some(index) = items
@@ -350,6 +369,7 @@ impl Track {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
+            source_id: None,
             source: TrackSource::File(path),
             playlist_item_id: None,
             artist: String::new(),
@@ -396,14 +416,15 @@ impl Server {
     }
 
     pub fn from_settings(address: &str, token: &str, user: &str) -> Result<Self> {
-        let url = url::Url::parse(address.trim())
-            .map_err(|_| "Saisis l’adresse complète du serveur Emby, avec http:// ou https://.")?;
+        let url = url::Url::parse(address.trim()).map_err(|_| {
+            tr("Saisis l’adresse complète du serveur Emby, avec http:// ou https://.")
+        })?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err("Saisis une adresse Emby HTTP(S) sans identifiants dans l’URL.".into());
+            return Err(tr("Saisis une adresse Emby HTTP(S) sans identifiants dans l’URL.").into());
         }
         let mut path = url.path().trim_end_matches('/');
         if let Some((prefix, _)) = path.rsplit_once("/web/") {
@@ -457,7 +478,7 @@ impl Server {
             {
                 let bytes = self.emby.get("/Users/Me", 1024 * 1024).map_err(|err| {
                     if err.downcast_ref::<EmbyHttpError>().is_some_and(|err| matches!(err.0, 401 | 403 | 404 | 500)) {
-                        return "Ce jeton ne permet pas de retrouver le nom du compte. Saisis son identifiant Emby ou laisse ce champ vide.".into();
+                        return tr("Ce jeton ne permet pas de retrouver le nom du compte. Saisis son identifiant Emby ou laisse ce champ vide.").into();
                     }
                     err
                 })?;
@@ -471,8 +492,8 @@ impl Server {
             .find(|account| account.name.to_lowercase() == name);
         match account {
             Some(account) if is_user_id(&account.id) => Ok(account.id),
-            Some(_) => Err("Emby a renvoyé un identifiant de compte invalide.".into()),
-            None => Err("Compte introuvable dans Emby. Vérifie son nom, saisis son identifiant ou laisse ce champ vide.".into()),
+            Some(_) => Err(tr("Emby a renvoyé un identifiant de compte invalide.").into()),
+            None => Err(tr("Compte introuvable dans Emby. Vérifie son nom, saisis son identifiant ou laisse ce champ vide.").into()),
         }
     }
 
@@ -507,7 +528,7 @@ impl Server {
         }
         if let Some(id) = parent {
             if !valid_item_id(id) {
-                return Err("Identifiant de dossier Emby invalide.".into());
+                return Err(tr("Identifiant de dossier Emby invalide.").into());
             }
             params.push(("ParentId", id));
         }
@@ -524,9 +545,10 @@ impl Server {
             let count = page.items.len();
             for folder in page.items {
                 if !seen.insert(folder.id.clone()) {
-                    return Err(
-                        "Les dossiers Emby ont changé pendant le chargement. Réessaie.".into(),
-                    );
+                    return Err(tr(
+                        "Les dossiers Emby ont changé pendant le chargement. Réessaie.",
+                    )
+                    .into());
                 }
                 if folder.collection_type.as_deref() != Some("playlists") {
                     folders.push(folder);
@@ -539,7 +561,7 @@ impl Server {
                 break;
             }
             if count == 0 {
-                return Err("Emby a renvoyé une liste de dossiers incomplète.".into());
+                return Err(tr("Emby a renvoyé une liste de dossiers incomplète.").into());
             }
         }
         Ok(folders)
@@ -579,7 +601,7 @@ impl Server {
         }
         if let Some(id) = parent {
             if !valid_item_id(id) {
-                return Err("Identifiant de dossier Emby invalide.".into());
+                return Err(tr("Identifiant de dossier Emby invalide.").into());
             }
             params.push(("ParentId", id.to_owned()));
         }
@@ -654,7 +676,7 @@ impl Server {
             }
             Query::Playlist(id) => {
                 if !valid_item_id(&id) {
-                    return Err("Identifiant de playlist invalide.".into());
+                    return Err(tr("Identifiant de playlist invalide.").into());
                 }
                 params.retain(|(name, _)| *name != "SortBy");
                 params.push((
@@ -675,7 +697,7 @@ impl Server {
 
     pub fn details(&self, id: &str) -> Result<serde_json::Value> {
         if !valid_item_id(id) {
-            return Err("Identifiant Emby invalide.".into());
+            return Err(tr("Identifiant Emby invalide.").into());
         }
         if !self.user.is_empty() {
             let bytes = self
@@ -698,7 +720,7 @@ impl Server {
             .get_mut("Items")
             .and_then(serde_json::Value::as_array_mut)
             .and_then(Vec::pop)
-            .ok_or_else(|| "Fiche indisponible dans Emby.".into())
+            .ok_or_else(|| tr("Fiche indisponible dans Emby.").into())
     }
 
     pub fn playlist_item(&self, id: &str) -> Result<Item> {
@@ -708,7 +730,7 @@ impl Server {
     fn playlist_metadata(&self, id: &str) -> Result<serde_json::Value> {
         let detail = self.details(id)?;
         if detail["Type"].as_str() != Some("Playlist") || detail["Id"].as_str() != Some(id) {
-            return Err("Cet identifiant ne désigne pas une playlist Emby.".into());
+            return Err(tr("Cet identifiant ne désigne pas une playlist Emby.").into());
         }
         Ok(detail)
     }
@@ -717,7 +739,7 @@ impl Server {
         let mut detail = self.playlist_metadata(id)?;
         let playlist: Item = serde_json::from_value(detail.clone())?;
         if !playlist.is_editable_playlist() {
-            return Err("Cette playlist n’est pas modifiable.".into());
+            return Err(tr("Cette playlist n’est pas modifiable.").into());
         }
         detail["Name"] = name.into();
         let query = self.user_query();
@@ -729,7 +751,7 @@ impl Server {
     pub fn delete_playlist(&self, id: &str) -> Result<()> {
         let playlist = self.playlist_item(id)?;
         if !playlist.is_audio() || playlist.can_delete == Some(false) {
-            return Err("Cette playlist ne peut pas être supprimée depuis Rumby.".into());
+            return Err(tr("Cette playlist ne peut pas être supprimée depuis Rumby.").into());
         }
         let query = self.user_query();
         self.emby
@@ -750,7 +772,7 @@ impl Server {
         params: &[(&str, &str)],
     ) -> Result<serde_json::Value> {
         if playlist.is_some_and(|id| !valid_item_id(id)) {
-            return Err("Identifiant de playlist invalide.".into());
+            return Err(tr("Identifiant de playlist invalide.").into());
         }
         let endpoint = playlist.map_or_else(
             || "/Playlists".to_string(),
@@ -772,7 +794,7 @@ impl Server {
 
     pub fn playlist_move(&self, playlist: &str, entry: &str, index: usize) -> Result<()> {
         if !valid_item_id(playlist) || !valid_item_id(entry) {
-            return Err("Identifiant de playlist invalide.".into());
+            return Err(tr("Identifiant de playlist invalide.").into());
         }
         let query = self.user_query();
         self.emby.api(
@@ -789,7 +811,7 @@ impl Server {
 
     fn download_cover_at(&self, key: &CoverKey, size: u32, max_bytes: u64) -> Result<Vec<u8>> {
         if !valid_item_id(&key.id) {
-            return Err("Identifiant de pochette Emby invalide.".into());
+            return Err(tr("Identifiant de pochette Emby invalide.").into());
         }
         let size = size.to_string();
         let query = url::form_urlencoded::Serializer::new(String::new())
@@ -830,7 +852,7 @@ fn is_user_id(value: &str) -> bool {
 
 fn describe_probe_error(err: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
     if err.is::<serde_json::Error>() {
-        "L’adresse répond, mais ne renvoie pas la bibliothèque Emby. Vérifie l’adresse du serveur."
+        tr("L’adresse répond, mais ne renvoie pas la bibliothèque Emby. Vérifie l’adresse du serveur.")
             .into()
     } else {
         err
@@ -839,6 +861,7 @@ fn describe_probe_error(err: Box<dyn std::error::Error>) -> Box<dyn std::error::
 
 #[derive(Clone)]
 pub enum Artwork {
+    Local(Cache, CoverKey),
     Emby(CoverKey),
     Embedded(Box<Track>),
 }
@@ -858,13 +881,32 @@ impl Artwork {
                     image_at(&bytes, SIZE)
                 })
             }
+            Self::Local(cache, key) => image_at(&cache.cover(key).ok()??, SIZE),
             Self::Embedded(track) => embedded_cover(track, server, SIZE),
         }
     }
 }
 
 #[derive(Default)]
+pub(super) struct MusicTags {
+    pub genre: String,
+    pub year: Option<u32>,
+    pub bpm: Option<f32>,
+}
+
+impl MusicTags {
+    fn tempo(text: &str) -> Option<f32> {
+        text.trim()
+            .replace(',', ".")
+            .parse()
+            .ok()
+            .filter(|v| (30.0..=300.0).contains(v))
+    }
+}
+
+#[derive(Default)]
 pub struct Details {
+    pub(super) music: MusicTags,
     pub cover: Option<ColorImage>,
     pub artwork: Option<Artwork>,
     pub lyrics: Vec<Lyric>,
@@ -884,11 +926,31 @@ impl Details {
     ) -> Self {
         let input = match &track.source {
             TrackSource::Emby(id) => server.and_then(|server| server.emby.open(id).ok()),
+            TrackSource::Remote(source, id) => {
+                Source::Remote(source.clone(), id.clone()).open().ok()
+            }
             TrackSource::File(file) => Source::File(file.clone()).open().ok(),
         };
         let mut details = input
             .and_then(|mut input| read_tags(&mut input.reader).ok())
             .unwrap_or_default();
+        if matches!(track.source, TrackSource::File(_))
+            && let Some(cache) = cache
+            && let Some(record) = super::sources::stored_track(cache, track)
+        {
+            if details.music.genre.is_empty() {
+                details.music.genre = record.genre;
+            }
+            details.music.year = details.music.year.or(record.year);
+            if let Some(id) = record.art {
+                let key = CoverKey::new(id, "full");
+                if let Some(cover) = cache.cover(&key).ok().flatten().and_then(|b| image(&b)) {
+                    details.cover = Some(cover);
+                    details.artwork = Some(Artwork::Local(cache.clone(), key));
+                    return details;
+                }
+            }
+        }
         if details.cover.is_none() {
             if let Some(key) = &track.cover
                 && let Some(cover) = get_cover(cache, server, key, fallback)
@@ -937,9 +999,16 @@ pub fn get_cover(
 }
 
 fn embedded_cover(track: &Track, server: Option<&Server>, size: u32) -> Option<ColorImage> {
+    image_at(&cover_png(track, server, size)?, size)
+}
+
+pub(super) fn cover_png(track: &Track, server: Option<&Server>, size: u32) -> Option<Vec<u8>> {
     use std::process::Stdio;
     let input = match &track.source {
         TrackSource::Emby(id) => crate::media::MediaInput::emby(server?.emby.clone(), id).ok()?,
+        TrackSource::Remote(source, id) => {
+            crate::media::MediaInput::remote(super::sources::resolve(source, id).ok()?).ok()?
+        }
         TrackSource::File(file) => {
             crate::media::MediaInput::local(std::fs::canonicalize(file).ok()?)
         }
@@ -969,14 +1038,199 @@ fn embedded_cover(track: &Track, server: Option<&Server>, size: u32) -> Option<C
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    image_at(&result.stdout, size)
+    (result.status.success() && !result.stdout.is_empty()).then_some(result.stdout)
+}
+
+fn lyric_field(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "LYRICS" | "UNSYNCEDLYRICS" | "SYNCEDLYRICS" | "UNSYNCED LYRICS" | "SYNCED LYRICS" | "USLT"
+    )
+}
+
+fn synchsafe(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().try_fold(0usize, |size, &b| {
+        (b < 128).then_some((size << 7) | usize::from(b))
+    })
+}
+
+fn nul_terminated(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let i = bytes.iter().position(|b| *b == 0)?;
+    Some((&bytes[..i], &bytes[i + 1..]))
+}
+
+// id3 1.17 rejects UTF-8 SYLT and stops before subsequent TXXX fields.
+// Decode those frames separately and mark them unknown in the in-memory copy.
+fn utf8_sylt(mut frames: &mut [u8]) -> Vec<Lyric> {
+    let mut lines = Vec::new();
+    while frames.len() >= 10 && frames[0] != 0 {
+        let Some(size) = synchsafe(&frames[4..8]) else {
+            break;
+        };
+        let (header, rest) = frames.split_at_mut(10);
+        let Some((body, next)) = rest.split_at_mut_checked(size) else {
+            break;
+        };
+        frames = next;
+        if &header[..4] != b"SYLT" || header[9] != 0 || body.first() != Some(&3) {
+            continue;
+        }
+        header[0] = b'X';
+        if body.get(4..6) != Some(&[2, 1]) || !lines.is_empty() {
+            continue;
+        }
+        let Some((_, mut tail)) = nul_terminated(&body[6..]) else {
+            continue;
+        };
+        while let Some((text, rest)) = nul_terminated(tail) {
+            let Some((stamp, next)) = rest.split_first_chunk::<4>() else {
+                break;
+            };
+            tail = next;
+            if let Ok(text) = std::str::from_utf8(text) {
+                lines.push(Lyric {
+                    time: Some(f64::from(u32::from_be_bytes(*stamp)) / 1000.0),
+                    text: text.trim().to_owned(),
+                });
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.time.unwrap().total_cmp(&b.time.unwrap()));
+    lines
+}
+
+// Emby streams need not be seekable. Buffer only the declared ID3 tag.
+fn id3_lyrics(mut input: impl Read, music: &mut MusicTags) -> Result<Vec<Lyric>> {
+    use id3::TagLike;
+    use id3::frame::{SynchronisedLyricsType, TimestampFormat};
+
+    let mut header = [0; 10];
+    input.read_exact(&mut header)?;
+    let Some(size) = synchsafe(&header[6..]).filter(|n| *n <= 16 * 1024 * 1024) else {
+        return Ok(Vec::new());
+    };
+    let mut data = vec![0; 10 + size];
+    data[..10].copy_from_slice(&header);
+    input.read_exact(&mut data[10..])?;
+    let utf8 = if header[3] == 4 && header[5] & 0xc0 == 0 {
+        utf8_sylt(&mut data[10..])
+    } else {
+        Vec::new()
+    };
+    let tag = id3::partial_tag_ok(id3::Tag::read_from2(io::Cursor::new(data)))?;
+    music.genre = tag.genre_parsed().unwrap_or_default().into_owned();
+    music.year = tag
+        .date_recorded()
+        .or_else(|| tag.date_released())
+        .map(|date| date.year)
+        .or_else(|| tag.year())
+        .and_then(|year| year.try_into().ok());
+    music.bpm = tag
+        .get("TBPM")
+        .and_then(|f| f.content().text())
+        .and_then(MusicTags::tempo);
+    let mut plain = Vec::new();
+    let texts = tag
+        .extended_texts()
+        .filter(|t| lyric_field(&t.description))
+        .map(|t| &t.value)
+        .chain(tag.lyrics().map(|t| &t.text));
+    for text in texts {
+        let lines = parse_lyrics(text.trim_end_matches('\0'));
+        if lines
+            .iter()
+            .any(|line| line.time.is_some() && !line.text.is_empty())
+        {
+            return Ok(lines);
+        }
+        if plain.is_empty() && lines.first().is_some_and(|line| line.time.is_none()) {
+            plain = lines;
+        }
+    }
+    if utf8.iter().any(|line| !line.text.is_empty()) {
+        return Ok(utf8);
+    }
+    for sync in tag.synchronised_lyrics() {
+        if sync.content_type != SynchronisedLyricsType::Lyrics {
+            continue;
+        }
+        let mut lines: Vec<_> = sync
+            .content
+            .iter()
+            .map(|(stamp, text)| Lyric {
+                time: (sync.timestamp_format == TimestampFormat::Ms)
+                    .then(|| f64::from(*stamp) / 1000.0),
+                text: text.trim().to_owned(),
+            })
+            .collect();
+        if !lines.iter().any(|line| !line.text.is_empty()) {
+            continue;
+        }
+        if sync.timestamp_format == TimestampFormat::Ms {
+            lines.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap());
+            return Ok(lines);
+        }
+        if plain.is_empty() {
+            plain = lines;
+        }
+    }
+    Ok(plain)
+}
+
+fn ogg_comments<T: Default>(
+    input: impl Read,
+    mut parse: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<T> {
+    use ogg::reading::{BasePacketReader, PageParser};
+    let mut input = input.take(16 * 1024 * 1024);
+    let mut packets = BasePacketReader::new();
+    let mut stream = None;
+    loop {
+        let mut header = [0; 27];
+        input.read_exact(&mut header)?;
+        let (mut page, count) = PageParser::new(header)?;
+        let mut segments = vec![0; count];
+        input.read_exact(&mut segments)?;
+        let mut data = vec![0; page.parse_segments(segments)];
+        input.read_exact(&mut data)?;
+        packets.push_page(page.parse_packet_data(data)?)?;
+        while let Some(packet) = packets.read_packet() {
+            if let Some(serial) = stream {
+                if serial != packet.stream_serial() {
+                    continue;
+                }
+                return Ok(packet
+                    .data
+                    .strip_prefix(b"\x03vorbis")
+                    .or_else(|| packet.data.strip_prefix(b"OpusTags"))
+                    .and_then(&mut parse)
+                    .unwrap_or_default());
+            }
+            if packet.data.starts_with(b"\x01vorbis") || packet.data.starts_with(b"OpusHead") {
+                stream = Some(packet.stream_serial());
+            } else if !packet.data.starts_with(b"fishead\0") {
+                return Ok(T::default());
+            }
+        }
+    }
 }
 
 fn read_tags(input: &mut impl Read) -> Result<Details> {
     let mut header = [0; 42];
     input.read_exact(&mut header[..4])?;
     if &header[..4] != b"fLaC" {
-        return Ok(Details::default());
+        let stream = header[..4].chain(input);
+        let mut music = MusicTags::default();
+        let lyrics = match &header[..4] {
+            b"OggS" => ogg_comments(stream, |data| comments(data, &mut music))?,
+            [b'I', b'D', b'3', _] => id3_lyrics(stream, &mut music)?,
+            _ => Vec::new(),
+        };
+        return Ok(Details {
+            music,
+            lyrics,
+            ..Details::default()
+        });
     }
     input.read_exact(&mut header[4..])?;
     if header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34] {
@@ -995,7 +1249,7 @@ fn read_tags(input: &mut impl Read) -> Result<Details> {
             let mut data = vec![0; length as usize];
             input.read_exact(&mut data)?;
             if kind == 4 {
-                details.lyrics = comments(&data).unwrap_or_default();
+                details.lyrics = comments(&data, &mut details.music).unwrap_or_default();
             } else if details.cover.is_none() {
                 details.cover = picture(&data);
             }
@@ -1023,11 +1277,11 @@ fn number(data: &mut &[u8], little_endian: bool) -> Option<u32> {
     })
 }
 
-fn comments(mut data: &[u8]) -> Option<Vec<Lyric>> {
+fn visit_comments(mut data: &[u8], mut visit: impl FnMut(&str, &str)) -> Option<()> {
     let vendor = number(&mut data, true)?;
     counted_bytes(&mut data, vendor)?;
     let count = number(&mut data, true)?;
-    let mut best = Vec::new();
+
     for _ in 0..count {
         let len = number(&mut data, true)?;
         let comment = counted_bytes(&mut data, len)?;
@@ -1037,24 +1291,30 @@ fn comments(mut data: &[u8]) -> Option<Vec<Lyric>> {
         let Some((name, text)) = comment.split_once('=') else {
             continue;
         };
-        if matches!(
-            name.to_ascii_uppercase().as_str(),
-            "LYRICS"
-                | "UNSYNCEDLYRICS"
-                | "SYNCEDLYRICS"
-                | "UNSYNCED LYRICS"
-                | "SYNCED LYRICS"
-                | "USLT"
-        ) {
-            let lyrics = parse_lyrics(text);
-            if lyrics.first().is_some_and(|line| line.time.is_some()) {
-                return Some(lyrics);
+        visit(name, text);
+    }
+    Some(())
+}
+
+fn comments(data: &[u8], music: &mut MusicTags) -> Option<Vec<Lyric>> {
+    let mut best = Vec::new();
+    visit_comments(data, |name, text| {
+        if name.eq_ignore_ascii_case("GENRE") {
+            if !music.genre.is_empty() {
+                music.genre.push('/');
             }
-            if best.is_empty() {
+            music.genre.push_str(text.trim());
+        } else if name.eq_ignore_ascii_case("DATE") || name.eq_ignore_ascii_case("YEAR") {
+            music.year = music.year.or_else(|| text.trim().get(..4)?.parse().ok());
+        } else if name.eq_ignore_ascii_case("BPM") || name.eq_ignore_ascii_case("TEMPO") {
+            music.bpm = music.bpm.or_else(|| MusicTags::tempo(text));
+        } else if lyric_field(name) && !best.first().is_some_and(|l: &Lyric| l.time.is_some()) {
+            let lyrics = parse_lyrics(text);
+            if best.is_empty() || lyrics.first().is_some_and(|line| line.time.is_some()) {
                 best = lyrics;
             }
         }
-    }
+    })?;
     Some(best)
 }
 
@@ -1143,6 +1403,104 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    fn id3_fixture(frames: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut bytes = b"ID3\x04\0\0\0\0\0\0".to_vec();
+        for (id, body) in frames {
+            bytes.extend_from_slice(*id);
+            bytes.extend_from_slice(&[0, 0, 0, body.len() as u8, 0, 0]);
+            bytes.extend_from_slice(body);
+        }
+        assert!(bytes.len() - 10 < 128);
+        bytes[9] = (bytes.len() - 10) as u8;
+        bytes
+    }
+
+    #[test]
+    fn mp3_prefers_lrc_after_utf8_sylt_and_falls_back_to_plain_text() {
+        let frames: [(&[u8; 4], &[u8]); 3] = [
+            (b"USLT", b"\x03und\0Plain"),
+            (b"SYLT", b"\x03und\x02\x01\0Caf\xc3\xa9\0\0\0\x03\xe8"),
+            (b"TXXX", b"\x03SYNCEDLYRICS\0[00:15.84]First\0"),
+        ];
+        for (n, expected, time) in [
+            (1, "Plain", None),
+            (2, "Café", Some(1.0)),
+            (3, "First", Some(15.84)),
+        ] {
+            let bytes = id3_fixture(&frames[..n]);
+            let details = read_tags(&mut bytes.as_slice()).unwrap();
+            assert_eq!(details.lyrics.len(), 1);
+            assert_eq!(details.lyrics[0].text, expected);
+            assert_eq!(details.lyrics[0].time, time);
+        }
+    }
+
+    #[test]
+    fn reads_music_tags_alongside_lyrics() {
+        let bytes = id3_fixture(&[
+            (b"TCON", b"\x03Disco"),
+            (b"TDRC", b"\x031978"),
+            (b"TBPM", b"\x03123"),
+        ]);
+        let tags = read_tags(&mut bytes.as_slice()).unwrap().music;
+        assert_eq!(tags.genre, "Disco");
+        assert_eq!(tags.year, Some(1978));
+        assert_eq!(tags.bpm, Some(123.0));
+
+        let mut data = vec![0; 4];
+        let fields = [
+            "LYRICS=[00:03]Line",
+            "genre=Classical",
+            "DATE=1998-06",
+            "BPM=86,5",
+        ];
+        data.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+        for field in fields {
+            data.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            data.extend_from_slice(field.as_bytes());
+        }
+        let mut music = MusicTags::default();
+        assert_eq!(comments(&data, &mut music).unwrap()[0].time, Some(3.0));
+        assert_eq!(music.genre, "Classical");
+        assert_eq!(music.year, Some(1998));
+        assert_eq!(music.bpm, Some(86.5));
+    }
+
+    #[test]
+    fn mp3_reads_latin1_sylt() {
+        let bytes = id3_fixture(&[(b"SYLT", b"\0eng\x02\x01\0Caf\xe9\0\0\0\x03\xe8")]);
+        let details = read_tags(&mut bytes.as_slice()).unwrap();
+        assert_eq!(details.lyrics[0].time, Some(1.0));
+        assert_eq!(details.lyrics[0].text, "Café");
+    }
+
+    #[test]
+    fn ogg_reads_comments_spanning_pages() {
+        use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+        for (head, prefix) in [
+            (b"OpusHead".as_slice(), b"OpusTags".as_slice()),
+            (b"\x01vorbis", b"\x03vorbis".as_slice()),
+        ] {
+            let mut tags = prefix.to_vec();
+            tags.extend_from_slice(&70000u32.to_le_bytes());
+            tags.resize(tags.len() + 70000, b'a');
+            tags.extend_from_slice(&1u32.to_le_bytes());
+            let comment = b"SYNCEDLYRICS=[00:05.50]Line";
+            tags.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            tags.extend_from_slice(comment);
+            let mut writer = PacketWriter::new(Vec::new());
+            writer
+                .write_packet(head.to_vec(), 1, PacketWriteEndInfo::EndPage, 0)
+                .unwrap();
+            writer
+                .write_packet(tags, 1, PacketWriteEndInfo::EndStream, 0)
+                .unwrap();
+            let details = read_tags(&mut writer.into_inner().as_slice()).unwrap();
+            assert_eq!(details.lyrics[0].time, Some(5.5));
+            assert_eq!(details.lyrics[0].text, "Line");
+        }
+    }
 
     #[test]
     fn pasted_web_url_keeps_the_reverse_proxy_prefix() {

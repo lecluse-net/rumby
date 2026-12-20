@@ -47,12 +47,18 @@ pub struct Settings {
 }
 
 #[cfg(unix)]
-fn socket_path() -> PathBuf {
+fn socket_path() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let runtime = env::home_dir().ok_or("HOME")?.join("Library/Caches");
+    #[cfg(not(target_os = "macos"))]
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", user_id())));
-    runtime.join("rumby/mcp.sock")
+    #[cfg(target_os = "macos")]
+    return Ok(runtime.join("rumby-mcp/mcp.sock"));
+    #[cfg(not(target_os = "macos"))]
+    Ok(runtime.join("rumby/mcp.sock"))
 }
 
 #[cfg(unix)]
@@ -131,7 +137,7 @@ impl Listener {
             .build()?;
         #[cfg(unix)]
         let (listener, _endpoint) = {
-            let (socket, endpoint) = Endpoint::bind(socket_path())?;
+            let (socket, endpoint) = Endpoint::bind(socket_path()?)?;
             let _runtime = runtime.enter();
             (tokio::net::UnixListener::from_std(socket)?, endpoint)
         };
@@ -443,7 +449,7 @@ pub fn run_stdio() -> Result<()> {
 
 #[cfg(unix)]
 fn relay(frame: &[u8], reply: &mut Vec<u8>) -> Result<()> {
-    let mut stream = UnixStream::connect(socket_path()).map_err(connection_error)?;
+    let mut stream = UnixStream::connect(socket_path()?).map_err(connection_error)?;
     stream.set_read_timeout(Some(TOOL_TIMEOUT + Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     stream.write_all(frame)?;

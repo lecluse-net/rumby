@@ -14,10 +14,9 @@ use windows_sys::Win32::Media::Audio::{
 };
 
 use super::{
-    AudioFormat, Options, OutputFormat, check_decoded_duration, decoder, meter,
-    quantize::Quantizer, rates::candidate_rates,
+    AudioFormat, Options, OutputFormat, meter, quantize::Quantizer, rates::candidate_rates,
 };
-use crate::{Process, Result, media::MediaInput};
+use crate::{Result, media::MediaInput};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[cfg_attr(feature = "desktop", derive(serde::Deserialize, serde::Serialize))]
@@ -300,10 +299,10 @@ pub fn outputs(backend: Backend) -> Result<Vec<(String, String)>> {
     Ok(names)
 }
 
-type Meter = meter::MeteredSink<io::Sink, fn([f64; 2])>;
+type Meter = meter::MeteredSink<io::Sink, fn([f64; 2], meter::Bands)>;
 
 struct Pcm {
-    input: super::buffer::BufferedPcm,
+    input: super::sequence::Sequence,
     width: usize,
     channels: usize,
     meter: Option<Meter>,
@@ -344,10 +343,6 @@ impl Pcm {
     }
 }
 
-fn levels([left, right]: [f64; 2]) {
-    println!("@levels {left:.2} {right:.2}");
-}
-
 pub fn play(
     input: &MediaInput,
     source: &AudioFormat,
@@ -368,14 +363,8 @@ pub fn play(
                 .into(),
         );
     }
-    let mut process = Process::start(&mut decoder(input, &output, options.start))?;
     let pcm = Pcm {
-        input: super::buffer::BufferedPcm::new(
-            process.0.stdout.take().unwrap(),
-            output.rate,
-            source.channels,
-            output.bits() / 8,
-        )?,
+        input: super::sequence::Sequence::open(input, source, &output, options)?,
         channels: source.channels.into(),
         width: (output.bits() / 8).into(),
         meter: options.meter.then(|| {
@@ -384,22 +373,18 @@ pub fn play(
                 output.rate,
                 source.channels,
                 output.bits() / 8,
-                levels as fn([f64; 2]),
+                meter::levels as fn([f64; 2], meter::Bands),
             )
         }),
         bytes: Vec::new(),
     };
-    let frames = match device {
+    let _frames = match device {
         DeviceOutput::Asio(driver) => asio::play(pcm, source, &output, options, driver)?,
         DeviceOutput::Wasapi { client, wave } => {
             play_wasapi(pcm, source, &output, options, client, wave)?
         }
     };
-    process.wait("du décodage audio")?;
-    check_decoded_duration(
-        frames as f64 / f64::from(output.rate),
-        source.duration - options.start,
-    )
+    Ok(())
 }
 
 fn play_wasapi(

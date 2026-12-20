@@ -9,4 +9,4 @@ fi
 if [ "$#" -eq 0 ]; then
     set -- gui
 fi
-exec cargo run --locked --quiet --features desktop -- "$@"
+exec cargo run --release --locked --quiet --features desktop -- "$@"

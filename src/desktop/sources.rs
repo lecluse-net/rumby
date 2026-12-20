@@ -1,0 +1,986 @@
+use crate::desktop::i18n::{msg, tr};
+mod editor;
+pub(super) mod local;
+mod providers;
+mod view;
+
+use super::{Cache, Desktop, Item, Message, Preferences, Track, TrackSource, preferences};
+use crate::{Result, source::Request};
+use eframe::egui::Context;
+pub(crate) use providers::Config;
+use providers::Kind;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+pub(crate) fn resolve(source: &str, id: &str) -> Result<Request> {
+    let mut config = Preferences::load()?
+        .sources
+        .into_iter()
+        .find(|c| c.key() == source)
+        .filter(Config::indexed)
+        .ok_or(tr("Source supprimée ou indisponible."))?;
+    if let Some(server) = config.server() {
+        config.address = if server.emby.base.ends_with("/emby") {
+            server.emby.base
+        } else {
+            server.connect()?.emby.base
+        };
+    }
+    config.stream(id)
+}
+
+impl Preferences {
+    pub(super) fn import_emby(&mut self) {
+        if self.address.trim().is_empty() || self.token.trim().is_empty() {
+            return;
+        }
+        let mut config = Config {
+            enabled: true,
+            kind: Kind::Emby,
+            name: "Emby".into(),
+            address: self.address.trim().into(),
+            token: self.token.trim().into(),
+            user: self.user.trim().into(),
+        };
+        let Some(server) = config.server() else {
+            return;
+        };
+        config.address = server.emby.base.clone();
+        self.catalog_id.get_or_insert_with(|| server.account_key());
+        self.address.clear();
+        self.user.clear();
+        self.token.clear();
+
+        if self.sources.iter().any(|c| c.key() == config.key()) {
+            return;
+        }
+        let mut number = 2;
+        while self
+            .sources
+            .iter()
+            .any(|c| c.name.trim().eq_ignore_ascii_case(&config.name))
+        {
+            config.name = format!("Emby {number}");
+            number += 1;
+        }
+        self.sources.push(config);
+    }
+}
+
+fn emby_rows(key: &str, items: &[Item]) -> Vec<Entry> {
+    items
+        .iter()
+        .map(|item| {
+            let mut row = Entry::item(item);
+            row.track.source = TrackSource::Remote(key.into(), item.id.clone());
+            row.track.source_id = Some(key.into());
+            // IDs used by the server-specific navigation must never resolve on another server.
+            row.track.cover = None;
+            row.track.album_id = None;
+            row.track.artist_id = None;
+            row
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Record {
+    track: Track,
+    codec: String,
+    bits: u64,
+    rate: u64,
+    kbps: u64,
+    disc: u64,
+    number: u64,
+    pub(super) genre: String,
+    pub(super) year: Option<u32>,
+    release: String,
+    recording: String,
+    title_from_file: bool,
+    pub(super) art: Option<String>,
+}
+
+impl Record {
+    fn entry(self) -> Entry {
+        let mut row = Entry::new(self.track, &self.codec, self.bits, self.rate, self.kbps);
+        row.number = (self.disc, self.number);
+        row.art = self.art;
+        row.genre = self.genre;
+        row.year = self.year;
+        row
+    }
+}
+
+fn records(db: &rusqlite::Connection, key: &str) -> Result<Vec<Record>> {
+    let mut stmt = db.prepare("SELECT data FROM tracks WHERE source=?1")?;
+    stmt.query_map([key], |r| r.get::<_, Vec<u8>>(0))?
+        .map(|row| Ok(serde_json::from_slice(&row?)?))
+        .collect()
+}
+
+pub(super) fn stored_track(cache: &Cache, track: &Track) -> Option<Record> {
+    let id = serde_json::to_vec(&track.source).ok()?;
+    let key = track.source_id.as_ref()?;
+    let data: Vec<u8> = cache
+        .index()
+        .ok()?
+        .query_row(
+            "SELECT data FROM tracks WHERE source=?1 AND id=?2",
+            rusqlite::params![key, id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+fn write_record(db: &rusqlite::Connection, key: &str, r: &Record, stamp: &str) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO tracks(source,id,stamp,data) VALUES (?1,?2,?3,?4)",
+        rusqlite::params![
+            key,
+            serde_json::to_vec(&r.track.source)?,
+            stamp,
+            serde_json::to_vec(r)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn store_rows(cache: &Cache, key: &str, rows: &[Entry], account: Option<&str>) -> Result<()> {
+    let mut db = cache.index()?;
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM tracks WHERE source=?1", [key])?;
+    if let Some(account) = account {
+        tx.execute(
+            "DELETE FROM tracks WHERE source=?1",
+            [format!("primary:{account}")],
+        )?;
+    }
+    for row in rows {
+        let mut track = row.track.clone();
+        track.source_id = Some(key.into());
+        let record = Record {
+            track,
+            codec: row.format.split(" · ").next().unwrap_or_default().into(),
+            bits: row.quality.1,
+            rate: row.quality.2,
+            kbps: row.quality.3,
+            disc: row.number.0,
+            number: row.number.1,
+            genre: row.genre.clone(),
+            year: row.year,
+            release: String::new(),
+            recording: String::new(),
+            title_from_file: false,
+            art: row.art.clone(),
+        };
+        write_record(&tx, key, &record, "")?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) struct Entry {
+    track: Track,
+    art: Option<String>,
+    genre: String,
+    year: Option<u32>,
+    quality: (bool, u64, u64, u64),
+    format: String,
+    number: (u64, u64),
+}
+impl Entry {
+    pub(super) fn item(item: &Item) -> Self {
+        let (bits, rate) = item.audio_resolution();
+        let mut row = Self::new(
+            Track::from(item),
+            item.audio_codec()
+                .or(item.container.as_deref())
+                .unwrap_or_default(),
+            bits.unwrap_or_default().into(),
+            rate.unwrap_or_default().into(),
+            item.audio_bitrate().unwrap_or_default() / 1000,
+        );
+        row.genre = item.genres.as_deref().unwrap_or_default().join("/");
+        row.year = item.year();
+        row.number = (
+            item.parent_index_number.unwrap_or_default().into(),
+            item.index_number.unwrap_or_default().into(),
+        );
+        row
+    }
+
+    fn new(track: Track, codec: &str, bits: u64, rate: u64, kbps: u64) -> Self {
+        let mut format = codec.to_uppercase();
+        let lossless = matches!(
+            format.as_str(),
+            "ALAC" | "FLAC" | "WAV" | "AIFF" | "APE" | "DSF" | "DFF"
+        ) || format.starts_with("PCM");
+        if bits > 0 && rate > 0 {
+            format.push_str(&format!(" · {bits} bits / {} kHz", rate as f64 / 1000.));
+        } else if kbps > 0 {
+            format.push_str(&format!(" · {kbps} kb/s"));
+        }
+        Self {
+            track,
+            art: None,
+            genre: String::new(),
+            year: None,
+            quality: (lossless, bits, rate, kbps),
+            format,
+            number: (0, 0),
+        }
+    }
+}
+
+pub(super) struct ServerPlaylist {
+    id: String,
+    name: String,
+    tracks: Vec<String>,
+}
+
+fn server_playlists(catalog: &super::Catalog) -> Vec<ServerPlaylist> {
+    catalog
+        .playlists
+        .iter()
+        .map(|p| ServerPlaylist {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            tracks: catalog
+                .playlist_tracks
+                .get(&p.id)
+                .into_iter()
+                .flatten()
+                .map(|t| t.id.clone())
+                .collect(),
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Collection {
+    playlists: Vec<ServerPlaylist>,
+    job: Option<local::Job>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    name: String,
+    rows: Vec<Entry>,
+    loading: bool,
+    error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+struct Reference {
+    collection: String,
+    source: TrackSource,
+}
+type Mixes = BTreeMap<String, Vec<Reference>>;
+
+#[derive(Default)]
+pub(super) struct Sources {
+    pub cache: Option<Cache>,
+    editor: editor::Editor,
+    pub library: Option<std::sync::Arc<super::Catalog>>,
+    pub configs: Vec<Config>,
+    pub draft: Vec<Config>,
+    collections: BTreeMap<String, Collection>,
+    generation: u64,
+    mixes: Mixes,
+    pub mix_error: Option<String>,
+    pub new_mix: String,
+    pub dirty: bool,
+}
+
+impl Sources {
+    pub fn new(configs: Vec<Config>) -> Self {
+        let mut state = Self {
+            configs,
+            ..Default::default()
+        };
+        match preferences::config_file("mixes.json").and_then(|path| preferences::load_json(&path))
+        {
+            Ok(mixes) => {
+                state.mixes = mixes;
+                state.migrate_mixes();
+            }
+            Err(e) => state.mix_error = Some(msg!("Playlists illisibles · {e}", [e])),
+        }
+        state
+    }
+
+    fn migrate_mixes(&mut self) {
+        for config in &self.configs {
+            let Some(server) = config.server() else {
+                continue;
+            };
+            let old = format!("primary:{}", server.account_key());
+            let key = config.key();
+            for entry in self.mixes.values_mut().flatten() {
+                if entry.collection == old
+                    && let TrackSource::Emby(id) = &entry.source
+                {
+                    entry.source = TrackSource::Remote(key.clone(), id.clone());
+                    entry.collection = key.clone();
+                }
+            }
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.collections.values().any(|c| c.loading)
+    }
+
+    pub fn available(&self, track: &Track) -> bool {
+        match &track.source {
+            TrackSource::Remote(key, _) => self.collections.contains_key(key),
+            _ => track
+                .source_id
+                .as_ref()
+                .is_none_or(|key| self.collections.contains_key(key)),
+        }
+    }
+
+    fn active_configs(&self) -> impl Iterator<Item = &Config> {
+        self.configs.iter().filter(|c| c.indexed())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let mut keys = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for config in &self.draft {
+            config.validate()?;
+            if !keys.insert(config.key()) || !names.insert(config.name.trim().to_lowercase()) {
+                return Err(tr(
+                    "Chaque source doit avoir un nom et un compte ou une adresse distincts.",
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn emby_servers(&self) -> impl Iterator<Item = (&Config, super::Server)> {
+        self.active_configs().filter_map(|c| Some((c, c.server()?)))
+    }
+
+    pub fn library_config(&self, account: Option<&str>) -> Option<&Config> {
+        let account = account?;
+        self.emby_servers()
+            .find(|(_, server)| server.account_key() == account)
+            .map(|(c, _)| c)
+    }
+
+    pub fn release_library(&mut self, account: Option<&str>) {
+        if let Some(key) = self.library_config(account).map(Config::key)
+            && let Some(collection) = self.collections.get_mut(&key)
+        {
+            collection.loading = false;
+        }
+    }
+
+    pub fn library_error(&mut self, account: Option<&str>, error: String) {
+        if let Some(c) = self.library_config(account) {
+            self.received(self.generation, c.key(), Err(error));
+        }
+    }
+
+    pub fn playlists(&mut self, version: u64, key: &str, playlists: Vec<ServerPlaylist>) {
+        if version == self.generation
+            && let Some(collection) = self.collections.get_mut(key)
+        {
+            collection.playlists = playlists;
+            self.dirty = true;
+        }
+    }
+
+    pub fn install_library(
+        &mut self,
+        account: Option<&str>,
+        catalog: std::sync::Arc<super::Catalog>,
+    ) {
+        let Some(config) = self.library_config(account) else {
+            return;
+        };
+        let key = config.key();
+        let account = account.map(str::to_owned);
+        self.playlists(self.generation, &key, server_playlists(&catalog));
+        let rows = emby_rows(&key, &catalog.tracks);
+        if let Some(cache) = self.cache.clone() {
+            let key = key.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = store_rows(
+                    &cache,
+                    &key,
+                    &emby_rows(&key, &catalog.tracks),
+                    account.as_deref(),
+                ) {
+                    eprintln!("Cache des sources · {e}");
+                }
+            });
+        }
+        self.received(self.generation, key, Ok(rows));
+    }
+
+    pub fn cached(&mut self, version: u64, key: &str, rows: Vec<Entry>) {
+        if self.generation == version
+            && let Some(c) = self.collections.get_mut(key)
+            && c.loading
+            && c.rows.is_empty()
+        {
+            c.rows = rows;
+            self.dirty = true;
+        }
+    }
+
+    pub fn received(
+        &mut self,
+        generation: u64,
+        key: String,
+        result: std::result::Result<Vec<Entry>, String>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        if let Some(collection) = self.collections.get_mut(&key) {
+            collection.loading = false;
+            match result {
+                Ok(rows) => {
+                    collection.rows = rows;
+                    collection.error = None;
+                }
+                Err(e) => collection.error = Some(e),
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn update_mix(&mut self, change: impl FnOnce(&mut Mixes)) -> Result<()> {
+        if self.mix_error.is_some() {
+            return Err(tr("Playlists indisponibles.").into());
+        }
+        let mut updated = self.mixes.clone();
+        change(&mut updated);
+        preferences::save_json(&preferences::config_file("mixes.json")?, &updated, false)?;
+        self.mixes = updated;
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+impl Desktop {
+    pub(super) fn refresh_sources(&mut self, ctx: &Context) {
+        self.reconcile_library(ctx);
+        self.sync_sources(ctx, false);
+    }
+
+    fn sync_sources(&mut self, ctx: &Context, rescan: bool) {
+        self.sources.generation += 1;
+        let version = self.sources.generation;
+        let configs: Vec<_> = self.sources.active_configs().cloned().collect();
+        let keys: std::collections::HashSet<_> = configs.iter().map(Config::key).collect();
+        let keep = |track: &Track| match &track.source {
+            TrackSource::Remote(key, _) => keys.contains(key),
+            _ => track
+                .source_id
+                .as_ref()
+                .is_none_or(|key| keys.contains(key)),
+        };
+        self.queue.retain(keep);
+        self.history.retain(keep);
+        self.forward.retain(keep);
+        self.program.retain(keep);
+        if self.current.as_ref().is_some_and(|track| !keep(track)) {
+            self.stop_playback();
+            self.current = None;
+            self.detail_version += 1;
+            self.lyrics.clear();
+            self.cover = None;
+            self.karaoke.toggle(ctx, false);
+        }
+        self.sources.collections.retain(|key, c| {
+            let keep = keys.contains(key);
+            c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            if !keep && let Some(job) = &c.job {
+                job.stop();
+            }
+            keep
+        });
+        self.sources.dirty = true;
+        for config in configs {
+            let key = config.key();
+            let collection = self.sources.collections.entry(key.clone()).or_default();
+            collection.name = config.name.clone();
+            let account = config.server().map(|s| s.account_key());
+            if account.is_some() && account == self.emby_account {
+                collection.loading = self.catalog.is_none() && self.connecting;
+                collection.error = self.connection_error.clone();
+                if rescan && self.server.is_none() {
+                    self.connect(ctx);
+                }
+                continue;
+            }
+            let folders = account
+                .as_ref()
+                .and_then(|id| self.emby_folders.get(id).cloned());
+            if config.kind == Kind::Folder {
+                if !collection.loading && (rescan || collection.job.is_none()) {
+                    self.start_local(
+                        config,
+                        if rescan {
+                            local::Mode::Scan
+                        } else {
+                            local::Mode::Load
+                        },
+                        ctx,
+                    );
+                }
+                continue;
+            }
+            collection.loading = true;
+            collection.error = None;
+            collection.cancel = Default::default();
+            let cancel = collection.cancel.clone();
+            let cache = self.sources.cache.clone();
+            let send = self.send.clone();
+            let repaint = ctx.clone();
+            self.background(ctx, move || {
+                let load = || -> Result<Vec<Entry>> {
+                    if let Some(server) = config.server() {
+                        let cache = Cache::for_server(&server)?.with_folders(folders.as_ref());
+                        if let Ok(Some(catalog)) = cache.load() {
+                            let _ = send.send(Message::ServerPlaylists(
+                                version,
+                                key.clone(),
+                                server_playlists(&catalog),
+                            ));
+                            let _ = send.send(Message::SourceCached(
+                                version,
+                                key.clone(),
+                                emby_rows(&key, &catalog.tracks),
+                            ));
+                            repaint.request_repaint();
+                        }
+                        let server = server.connect()?;
+                        let catalog =
+                            super::Catalog::fetch(&server, folders.as_ref(), &cancel, |_| {})?;
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err(tr("Synchronisation annulée.").into());
+                        }
+                        cache.save(&catalog)?;
+                        let _ = send.send(Message::ServerPlaylists(
+                            version,
+                            key.clone(),
+                            server_playlists(&catalog),
+                        ));
+                        return Ok(emby_rows(&key, &catalog.tracks));
+                    }
+                    config.catalog()
+                };
+                let result = load().map(|mut rows| {
+                    for row in &mut rows {
+                        row.track.source_id = Some(key.clone());
+                    }
+                    if !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                        && let Some(cache) = &cache
+                        && let Err(e) = store_rows(cache, &key, &rows, account.as_deref())
+                    {
+                        eprintln!("Cache des sources · {e}");
+                    }
+                    rows
+                });
+                Message::Source(version, key, result.map_err(|e| e.to_string()))
+            });
+        }
+    }
+    fn start_local(&mut self, config: Config, mode: local::Mode, ctx: &Context) {
+        let key = config.key();
+        let collection = self.sources.collections.entry(key.clone()).or_default();
+        if collection.loading || !config.enabled || config.kind != Kind::Folder {
+            return;
+        }
+        let job = local::Job::default();
+        collection.job = Some(job.clone());
+        collection.error = None;
+        collection.loading = true;
+        collection.name = config.name.clone();
+        let cache = self.sources.cache.clone();
+        let root = ctx.clone();
+        self.background(ctx, move || {
+            let result = cache
+                .ok_or_else(|| Box::<dyn std::error::Error>::from(tr("Cache indisponible.")))
+                .and_then(|cache| local::run(&cache, &config, mode, &job))
+                .map_err(|e| e.to_string());
+            root.request_repaint_of(eframe::egui::ViewportId::ROOT);
+            Message::Local(key, job, result)
+        });
+    }
+
+    pub(super) fn finish_local(
+        &mut self,
+        key: String,
+        job: local::Job,
+        result: std::result::Result<Vec<Entry>, String>,
+        ctx: &Context,
+    ) {
+        if !self
+            .sources
+            .collections
+            .get(&key)
+            .and_then(|c| c.job.as_ref())
+            .is_some_and(|active| std::sync::Arc::ptr_eq(&active.cancel, &job.cancel))
+        {
+            return;
+        }
+        if let Ok(rows) = &result
+            && let Some(track) = &mut self.current
+            && matches!(track.source, TrackSource::File(_))
+            && track.source_id.as_ref() == Some(&key)
+            && let Some(row) = rows.iter().find(|r| r.track.source == track.source)
+        {
+            *track = row.track.clone();
+            let track = track.clone();
+            self.detail_version += 1;
+            let version = self.detail_version;
+            let cache = self.sources.cache.clone();
+            self.background(ctx, move || {
+                Message::Details(
+                    version,
+                    super::Details::load(&track, None, cache.as_ref(), None),
+                )
+            });
+        }
+        self.sources.received(self.sources.generation, key, result);
+        ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn disabled_sources_keep_their_key_and_settings_but_cannot_play() {
+        let mut state = Sources::default();
+        let mut config:Config=serde_json::from_str(r#"{"kind":"Emby","name":"Maison","address":"https://music.test","token":"test","user":""}"#).unwrap();
+        assert!(config.enabled);
+        let key = config.key();
+        config.enabled = false;
+        state.configs =
+            serde_json::from_str(&serde_json::to_string(&vec![config]).unwrap()).unwrap();
+        assert_eq!(state.active_configs().count(), 0);
+        assert_eq!(state.emby_servers().count(), 0);
+        assert!(state.configs[0].stream("music").is_err());
+        assert_eq!(state.configs[0].token, "test");
+        state.configs[0].enabled = true;
+        assert_eq!(state.emby_servers().count(), 1);
+        assert_eq!(state.configs[0].key(), key);
+        assert!(state.configs[0].stream("music").is_ok());
+    }
+
+    #[test]
+    fn legacy_emby_becomes_a_removable_source_once() {
+        let mut prefs: Preferences = serde_json::from_str(r#"{
+            "address":"http://old.local/web/index.html#!/home","token":"old-token","user":"Jean Paul",
+            "sources":[{"kind":"Emby","name":"Emby","address":"https://other.local","user":"","token":"other-token"}]
+        }"#).unwrap();
+        prefs.import_emby();
+        assert_eq!(prefs.sources.len(), 2);
+        let old = &prefs.sources[1];
+        assert_eq!(old.name, "Emby 2");
+        assert_eq!(old.address, "http://old.local");
+        assert_eq!(old.user, "Jean Paul");
+        assert_eq!(old.token, "old-token");
+        assert!(old.validate().is_ok());
+        let server = old.server().unwrap();
+        assert_eq!(prefs.catalog_id, Some(server.account_key()));
+        let serialized = serde_json::to_value(&prefs).unwrap();
+        assert!(
+            ["address", "user", "token"]
+                .iter()
+                .all(|k| serialized.get(k).is_none())
+        );
+        let mut reloaded: Preferences = serde_json::from_value(serialized).unwrap();
+        reloaded.import_emby();
+        assert_eq!(reloaded.sources.len(), 2);
+        reloaded.sources.clear();
+        reloaded.import_emby();
+        assert!(reloaded.sources.is_empty());
+        assert_eq!(reloaded.catalog_id, prefs.catalog_id);
+    }
+
+    #[test]
+    fn emby_sources_isolate_equal_ids_and_keep_legacy_mixes() {
+        let mut s = Sources::default();
+        for host in ["one", "two"] {
+            s.configs.push(Config {
+                enabled: true,
+                kind: Kind::Emby,
+                name: host.into(),
+                address: format!("https://{host}.local"),
+                token: "secret".into(),
+                user: String::new(),
+            });
+        }
+        let id = "shared-id";
+        let account = s.configs[1].server().unwrap().account_key();
+        s.mixes.insert(
+            "Mix".into(),
+            vec![Reference {
+                collection: format!("primary:{account}"),
+                source: TrackSource::Emby(id.into()),
+            }],
+        );
+        s.migrate_mixes();
+        for c in &s.configs {
+            let key = c.key();
+            let item = Item {
+                id: id.into(),
+                name: c.name.clone(),
+                ..Default::default()
+            };
+            s.collections.insert(
+                key.clone(),
+                Collection {
+                    rows: emby_rows(&key, &[item]),
+                    ..Default::default()
+                },
+            );
+        }
+        let second = s.configs[1].key();
+        s.playlists(
+            0,
+            &second,
+            vec![ServerPlaylist {
+                id: "music".into(),
+                name: "Concert".into(),
+                tracks: vec![id.into(), id.into()],
+            }],
+        );
+        let catalog = s.combined(None, None);
+        let playlist = &catalog.playlist_tracks[&format!("server:{second}:music")];
+        assert_eq!(playlist.len(), 2);
+        assert!(playlist.iter().all(|i| i.name == "two"));
+        let tracks = &catalog.tracks;
+        assert_eq!(tracks.len(), 2);
+        assert!(Track::from(&tracks[0]).source != Track::from(&tracks[1]).source);
+        assert_eq!(catalog.playlist_tracks["mix:Mix"][0].name, "two");
+        s.collections.remove(&s.configs[1].key());
+        assert!(s.combined(None, None).playlist_tracks["mix:Mix"].is_empty());
+    }
+
+    fn fixture(kind: Kind, replies: Vec<(&str, &str, &str)>) -> Vec<Entry> {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let config = Config {
+            enabled: true,
+            kind,
+            name: "Test".into(),
+            address: format!("http://{}", socket.local_addr().unwrap()),
+            token: "test-token".into(),
+            user: String::new(),
+        };
+        thread::scope(|scope| {
+            let worker=scope.spawn(move||{
+                for (path,auth,body) in replies{
+                    let start=Instant::now();
+                    let mut stream=loop{
+                        if let Ok((stream,_))=socket.accept(){break stream;}
+                        assert!(start.elapsed()<Duration::from_secs(5),"missing request {path}");
+                        thread::sleep(Duration::from_millis(5));
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut headers=String::new();
+                    for line in BufReader::new(&stream).lines(){
+                        let line=line.unwrap();
+                        if line.is_empty(){break;}
+                        headers.push_str(&line);
+                        headers.push('\n');
+                    }
+                    assert!(headers.contains(path),"{headers}");
+                    assert!(headers.contains(auth),"{headers}");
+                    write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                }
+            });
+            let rows = config.catalog().unwrap();
+            worker.join().unwrap();
+            for entry in &rows {
+                let TrackSource::Remote(key, id) = &entry.track.source else {
+                    panic!()
+                };
+                assert_eq!(key, &config.key());
+                let request = config.stream(id).unwrap();
+                assert!(request.url.starts_with(&config.address));
+                assert!(!format!("{:?}", request.command()).contains("test-token"));
+                assert!(
+                    !serde_json::to_string(&entry.track)
+                        .unwrap()
+                        .contains("test-token")
+                );
+            }
+            rows
+        })
+    }
+
+    #[test]
+    fn catalogs_use_provider_authentication_and_pagination() {
+        let rows = fixture(
+            Kind::Jellyfin,
+            vec![
+                (
+                    "StartIndex=0",
+                    "Token=\"test-token\"",
+                    r#"{"TotalRecordCount":2,"Items":[{"Id":"one","Name":"Titre","Artists":["A"],"RunTimeTicks":25000000}]}"#,
+                ),
+                (
+                    "StartIndex=1",
+                    "Authorization: MediaBrowser",
+                    r#"{"TotalRecordCount":2,"Items":[{"Id":"two","Name":"Suite"}]}"#,
+                ),
+            ],
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].track.duration, 2.5);
+        let rows = fixture(
+            Kind::Emby,
+            vec![(
+                "/Items?",
+                "X-Emby-Token: test-token",
+                r#"{"Items":[{"Id":"one","Name":"Titre"}],"TotalRecordCount":1}"#,
+            )],
+        );
+        assert_eq!(rows.len(), 1);
+        let rows = fixture(
+            Kind::Plex,
+            vec![
+                (
+                    "/library/sections ",
+                    "X-Plex-Token: test-token",
+                    r#"{"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"artist"}]}}"#,
+                ),
+                (
+                    "/library/sections/2/all?type=10",
+                    "X-Plex-Token: test-token",
+                    r#"{"MediaContainer":{"totalSize":1,"Metadata":[{"grandparentTitle":"A","parentTitle":"B","title":"C","duration":12000,"Media":[{"audioCodec":"flac","Part":[{"key":"/library/parts/3/4/file.flac"}]}]}]}}"#,
+                ),
+            ],
+        );
+        assert_eq!(rows[0].track.duration, 12.);
+        assert_eq!(rows[0].track.artist, "A");
+        let rows = fixture(
+            Kind::OpenSubsonic,
+            vec![
+                (
+                    "songOffset=0",
+                    "apiKey=test-token",
+                    r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a&b","title":"Essai","duration":90}]}}}"#,
+                ),
+                (
+                    "songOffset=1",
+                    "apiKey=test-token",
+                    r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#,
+                ),
+            ],
+        );
+        assert_eq!(rows[0].track.duration, 90.);
+    }
+
+    #[test]
+    fn provider_urls_keep_ids_and_secrets_separate() {
+        let mut c = Config {
+            enabled: true,
+            kind: Kind::OpenSubsonic,
+            name: "Music".into(),
+            address: "https://music.example/sub".into(),
+            user: "A & B".into(),
+            token: "abc&def".into(),
+        };
+        let r = c.stream("x&y").unwrap();
+        assert!(r.url.contains("/sub/rest/stream.view?format=raw&id=x%26y"));
+        assert!(r.url.contains("u=A+%26+B&p=abc%26def"));
+        c.kind = Kind::Plex;
+        assert!(c.stream("https://elsewhere.test/").is_err());
+        assert!(c.stream("/library/parts/../other").is_err());
+        c.token = "token\nHeader: value".into();
+        assert!(c.stream("/library/parts/3/file.mp3").is_err());
+    }
+
+    #[test]
+    fn mixed_session_preserves_provider_identity_and_order() {
+        let mut tracks = Vec::new();
+        for source in [
+            TrackSource::Emby("one".into()),
+            TrackSource::Remote("B".into(), "one".into()),
+            TrackSource::File("music.flac".into()),
+        ] {
+            tracks.push(Track {
+                source,
+                ..Track::local(Default::default())
+            });
+        }
+        let program = super::super::Program::mixed(tracks.clone(), 0, false);
+        let mut restored: super::super::Program =
+            serde_json::from_slice(&serde_json::to_vec(&program).unwrap()).unwrap();
+        assert!(restored.mixed);
+        for expected in &tracks[1..] {
+            assert!(
+                restored
+                    .next(false, super::super::RepeatMode::default())
+                    .unwrap()
+                    .source
+                    == expected.source
+            );
+        }
+        assert!(!restored.can_advance(super::super::RepeatMode::default()));
+    }
+
+    #[test]
+    fn library_keeps_both_editions_and_mixes_keep_order() {
+        let mut state = Sources::default();
+        for (key, codec) in [("A", "mp3"), ("B", "flac")] {
+            let track = Track {
+                title: "Clair de lune".into(),
+                artist: "Debussy".into(),
+                album: "Suite".into(),
+                source: TrackSource::Remote(key.into(), "same-id".into()),
+                ..Track::local(Default::default())
+            };
+            state.collections.insert(
+                key.into(),
+                Collection {
+                    rows: vec![Entry::new(track, codec, 0, 0, 0)],
+                    ..Default::default()
+                },
+            );
+        }
+        let mix = ["A", "missing", "B", "A"]
+            .into_iter()
+            .map(|key| Reference {
+                collection: key.into(),
+                source: TrackSource::Remote(key.into(), "same-id".into()),
+            })
+            .collect();
+        state.mixes.insert("Test".into(), mix);
+        state.mixes = serde_json::from_slice(&serde_json::to_vec(&state.mixes).unwrap()).unwrap();
+        let catalog = state.combined(None, None);
+        assert_eq!(catalog.tracks.len(), 2);
+        assert_eq!(catalog.artists.len(), 1);
+        assert_eq!(catalog.albums.len(), 1);
+        let entries = &catalog.playlist_tracks["mix:Test"];
+        assert_eq!(
+            entries
+                .iter()
+                .map(|i| i.origin.as_ref().unwrap().0.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B", "A"]
+        );
+        assert_eq!(entries[2].playlist_item_id.as_deref(), Some("3"));
+        state.received(42, "A".into(), Ok(vec![]));
+        assert_eq!(state.collections["A"].rows.len(), 1);
+    }
+}

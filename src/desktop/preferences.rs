@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -17,8 +18,16 @@ pub type Folders = BTreeMap<String, String>;
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
+    #[serde(deserialize_with = "read_sources")]
+    pub sources: Vec<super::sources::Config>,
+    // Keep using the original SQLite file even if its former server is removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub address: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub token: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub user: String,
     pub emby_folders: BTreeMap<String, Folders>,
     pub audio: Settings,
@@ -49,6 +58,9 @@ pub(super) enum NavigationSection {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct InterfacePreferences {
+    pub language: super::i18n::Language,
+    pub mini_player: bool,
+    pub mini_window_size: [f32; 2],
     pub window_size: [f32; 2],
     pub maximized: bool,
     pub navigation_width: f32,
@@ -58,11 +70,15 @@ pub(super) struct InterfacePreferences {
     pub tables: TableLayouts,
     pub artist_album_order: ArtistAlbumOrder,
     pub theme: Theme,
+    pub karaoke: super::karaoke::Settings,
 }
 
 impl Default for InterfacePreferences {
     fn default() -> Self {
         Self {
+            language: Default::default(),
+            mini_player: false,
+            mini_window_size: super::windows::MINI_SIZE,
             window_size: [1280.0, 800.0],
             maximized: false,
             navigation_width: 200.0,
@@ -75,26 +91,53 @@ impl Default for InterfacePreferences {
             tables: TableLayouts::default(),
             artist_album_order: ArtistAlbumOrder::default(),
             theme: Theme::default(),
+            karaoke: Default::default(),
         }
     }
 }
 
-impl InterfacePreferences {
-    pub fn window_size(&self) -> [f32; 2] {
-        if self.window_size.iter().all(|value| value.is_finite()) {
-            [
-                self.window_size[0].max(MIN_WINDOW_SIZE[0]),
-                self.window_size[1].max(MIN_WINDOW_SIZE[1]),
-            ]
-        } else {
-            Self::default().window_size
-        }
-    }
+// Discard only retired providers. Keep reporting unknown or malformed settings.
+fn read_sources<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Vec<super::sources::Config>, D::Error> {
+    Vec::<serde_json::Value>::deserialize(input)?
+        .into_iter()
+        .filter(|item| {
+            !matches!(
+                item.get("kind").and_then(|kind| kind.as_str()),
+                Some(
+                    "AppleMusic"
+                        | "YouTubeMusic"
+                        | "Deezer"
+                        | "Spotify"
+                        | "Qobuz"
+                        | "Tidal"
+                        | "Radio"
+                )
+            )
+        })
+        .map(|item| serde_json::from_value(item).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 impl Preferences {
+    pub fn load_desktop() -> Result<Self> {
+        let mut prefs = Self::load_from(&config_path()?)?;
+        let legacy = !prefs.address.is_empty() && !prefs.token.is_empty();
+        prefs.import_emby();
+        if legacy
+            && prefs.address.is_empty()
+            && let Err(error) = prefs.save()
+        {
+            eprintln!("Migration des réglages en mémoire uniquement · {error}");
+        }
+        Ok(prefs)
+    }
+
     pub fn load() -> Result<Self> {
-        Self::load_from(&config_path()?)
+        let mut prefs = Self::load_from(&config_path()?)?;
+        prefs.import_emby();
+        Ok(prefs)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -146,7 +189,9 @@ pub(super) fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>,
 ) -> Result<()> {
-    let dir = path.parent().ok_or("Dossier des réglages introuvable.")?;
+    let dir = path
+        .parent()
+        .ok_or(tr("Dossier des réglages introuvable."))?;
     crate::platform::private_directory(dir)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let prefix = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -176,7 +221,7 @@ fn config_path() -> Result<PathBuf> {
 }
 
 pub(super) fn config_file(name: &str) -> Result<PathBuf> {
-    let root = crate::platform::config_root().ok_or("Dossier des réglages introuvable.")?;
+    let root = crate::platform::config_root().ok_or(tr("Dossier des réglages introuvable."))?;
     Ok(root.join("rumby").join(name))
 }
 
@@ -188,6 +233,40 @@ mod tests {
 
     use super::*;
     use crate::desktop::playback::OutputRate;
+
+    #[test]
+    fn retired_services_do_not_hide_personal_libraries() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"sources":[
+            {"kind":"AppleMusic"},{"kind":"Radio"},{"kind":"Folder","name":"Albums"},
+            {"kind":"Spotify","web_playlists":[{"name":"Rock"}]},{"kind":"Deezer"},
+            {"kind":"YouTubeMusic"},{"kind":"Qobuz"},{"kind":"Tidal"},
+            {"kind":"Emby","name":"Maison","token":"test"}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.sources.len(), 2);
+        assert_eq!(prefs.sources[0].name, "Albums");
+        assert_eq!(prefs.sources[1].name, "Maison");
+        assert_eq!(
+            serde_json::to_value(prefs).unwrap()["sources"][1]["token"],
+            "test"
+        );
+        assert!(
+            serde_json::from_str::<Preferences>(r#"{"sources":[{"kind":"Unknown"}]}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn language_defaults_to_system_and_survives_reload() {
+        use crate::desktop::i18n::Language;
+        let mut prefs: Preferences = serde_json::from_str(r#"{"interface":{}}"#).unwrap();
+        assert_eq!(prefs.interface.language, Language::System);
+        prefs.interface.language = Language::De;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.interface.language, Language::De);
+    }
 
     #[test]
     fn saved_source_and_fixed_frequencies_keep_their_json_representation() {
@@ -269,6 +348,7 @@ mod tests {
         let path = folder.join("settings.json");
         let result = (|| -> Result<_> {
             let mut preferences = Preferences {
+                catalog_id: None,
                 address: "http://emby.local:8096".into(),
                 token: "test-token".into(),
                 user: "test-user".into(),
@@ -278,6 +358,8 @@ mod tests {
                 )]
                 .into(),
                 audio: Settings {
+                    gapless: true,
+                    effects: Default::default(),
                     rate: OutputRate::Fixed(96_000),
                     target: "test-output".into(),
                     shared: true,
@@ -285,6 +367,7 @@ mod tests {
                     backend: crate::audio::windows::Backend::Asio,
                 },
                 mcp: super::super::mcp::Settings { enabled: true },
+                sources: Default::default(),
                 interface: InterfacePreferences::default(),
                 playback_modes: PlaybackModes {
                     shuffle: true,
@@ -295,9 +378,13 @@ mod tests {
                 .emby_folders
                 .insert("empty".into(), Folders::new());
             use crate::desktop::columns::{Column, ColumnContext};
+            preferences.interface.mini_player = true;
+            preferences.interface.mini_window_size = [540., 174.];
             preferences.interface.window_size = [1630.0, 1020.0];
             preferences.interface.maximized = true;
             preferences.interface.theme = Theme::Nord;
+            preferences.interface.karaoke.bass = 155;
+            preferences.interface.karaoke.gentle = true;
             preferences.interface.playing_split = Some(0.6);
             preferences.interface.artist_album_order = ArtistAlbumOrder::Name;
             preferences.interface.navigation_sections =
@@ -320,9 +407,13 @@ mod tests {
         assert_eq!(loaded.emby_folders["account"]["music"], "Musique");
         assert!(loaded.emby_folders["empty"].is_empty());
         use crate::desktop::columns::{Column, ColumnContext};
-        assert_eq!(loaded.interface.window_size(), [1630.0, 1020.0]);
+        assert_eq!(loaded.interface.mini_window_size, [540., 174.]);
+        assert_eq!(loaded.interface.window_size, [1630.0, 1020.0]);
         assert!(loaded.interface.maximized);
+        assert!(loaded.interface.mini_player);
         assert_eq!(loaded.interface.theme, Theme::Nord);
+        assert_eq!(loaded.interface.karaoke.bass, 155);
+        assert!(loaded.interface.karaoke.gentle);
         assert_eq!(loaded.interface.playing_split, Some(0.6));
         assert_eq!(loaded.interface.artist_album_order, ArtistAlbumOrder::Name);
         assert!(

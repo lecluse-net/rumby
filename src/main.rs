@@ -19,7 +19,12 @@ use source::Source;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const HELP: &str = "Rumby · Core Audio
+  rumby file CHEMIN [--rate HZ] [--inspect] [--start SECONDES]
+  rumby emby ID [--rate HZ] [--inspect] [--start SECONDES]";
+
+#[cfg(not(any(windows, target_os = "macos")))]
 const HELP: &str = "Rumby, lecteur audio pour Emby et PipeWire
 
 Usage :
@@ -67,6 +72,11 @@ impl Options {
             return Ok(None);
         }
         let source = match command.to_str() {
+            #[cfg(feature = "desktop")]
+            Some("remote") => Source::Remote(
+                string_arg(&mut args, "Source")?,
+                string_arg(&mut args, "Piste")?,
+            ),
             Some("emby") => Source::Emby(string_arg(&mut args, "Identifiant Emby")?),
             Some("file") => Source::File(PathBuf::from(
                 args.next().ok_or("Indiquer le chemin du fichier audio.")?,
@@ -190,7 +200,7 @@ fn run() -> Result<()> {
         .and_then(|arg| arg.to_str())
     {
         Some("gui") => return desktop::run(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         None => return desktop::run(),
         Some("mcp") => return desktop::run_mcp(),
         _ => {}
@@ -224,29 +234,12 @@ fn run() -> Result<()> {
     };
     let output = OutputFormat::new(&source, options.rate);
     if options.events {
-        println!(
-            "@source {} {} {} {} {:.6}",
-            source.codec, source.rate, source.bits, source.channels, source.duration
-        );
+        source.report();
         println!(
             "@output {} {} {}",
             output.rate,
             output.bits(),
             u8::from(output.resamples())
-        );
-        println!(
-            "@technical {} {} {} {} {} {} {}",
-            source.codec,
-            source.rate,
-            source.channels,
-            source.bits,
-            source.bitrate,
-            source.bpm,
-            if source.container.is_empty() {
-                "-"
-            } else {
-                &source.container
-            }
         );
     }
     let bits = if source.bits == 0 {
@@ -258,8 +251,10 @@ fn run() -> Result<()> {
         "Source {} {bits}{} Hz · {} canal(aux)",
         source.codec, source.rate, source.channels
     );
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let backend = "PipeWire";
+    #[cfg(target_os = "macos")]
+    let backend = "Core Audio";
     #[cfg(windows)]
     let backend = options.backend.label();
     println!(

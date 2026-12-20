@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::{
     fs,
     io::{Read, Write},
@@ -40,8 +41,9 @@ impl Desktop {
         };
         match &self.instrumental {
             Mode::Original => {
-                let hint = "Retirer le chant. Premier usage : téléchargement du modèle (64 Mio).";
-                if ui.button("Instrumental").on_hover_text(hint).clicked() {
+                let hint =
+                    tr("Retirer le chant. Premier usage : téléchargement du modèle (64 Mio).");
+                if ui.button(tr("Instrumental")).on_hover_text(hint).clicked() {
                     let progress = Arc::new(AtomicUsize::new(0));
                     let job = Arc::downgrade(&progress);
                     self.instrumental = Mode::Preparing(progress);
@@ -58,20 +60,20 @@ impl Desktop {
             Mode::Preparing(progress) => {
                 let frames = progress.load(Ordering::Relaxed);
                 let label = if frames == 0 {
-                    "Préparation…".into()
+                    tr("Préparation…").into()
                 } else {
-                    format!("{} s traitées", frames / 44100)
+                    msg!("{} s traitées", [], frames / 44100)
                 };
                 ui.spinner();
                 ui.label(label);
-                if ui.button("Annuler").clicked() {
+                if ui.button(tr("Annuler")).clicked() {
                     self.instrumental = Mode::Original;
                 }
             }
             Mode::Ready(_) => {
                 if ui
-                    .selectable_label(true, "Instrumental")
-                    .on_hover_text("Revenir à l’original")
+                    .selectable_label(true, tr("Instrumental"))
+                    .on_hover_text(tr("Revenir à l’original"))
                     .clicked()
                 {
                     self.instrumental = Mode::Original;
@@ -88,7 +90,7 @@ impl Desktop {
 struct Partial(PathBuf);
 impl Partial {
     fn new(path: &Path) -> Result<Self> {
-        let id = getrandom::u64().map_err(|_| "Identifiant indisponible")?;
+        let id = getrandom::u64().map_err(|_| tr("Identifiant indisponible"))?;
         Ok(Self(path.with_extension(format!("{id}.part"))))
     }
 }
@@ -117,12 +119,12 @@ fn model(root: &Path) -> Result<Vec<u8>> {
             ])
             .output()?;
         if !output.status.success() {
-            return Err("Téléchargement du modèle UVR impossible.".into());
+            return Err(tr("Téléchargement du modèle UVR impossible.").into());
         }
         output.stdout
     };
     if format!("{:x}", Sha256::digest(&bytes)) != HASH {
-        return Err(format!("Modèle invalide, supprimer {}", path.display()).into());
+        return Err(msg!("Modèle invalide, supprimer {}", [], path.display()).into());
     }
     if !path.exists() {
         let part = Partial::new(&path)?;
@@ -139,7 +141,7 @@ fn prepare(
     ctx: &eframe::egui::Context,
 ) -> Result<PathBuf> {
     let root = platform::cache_root()
-        .ok_or("Cache indisponible")?
+        .ok_or(tr("Cache indisponible"))?
         .join("rumby/instrumental");
     fs::create_dir_all(&root)?;
     let mut key = Sha256::new();
@@ -153,7 +155,8 @@ fn prepare(
             key.update(meta.len().to_le_bytes());
             key.update(format!("{:?}", meta.modified()?));
         }
-        TrackSource::Emby(_) => key.update(server.ok_or("Connecter Emby")?.account_key()),
+        TrackSource::Remote(_, _) => {}
+        TrackSource::Emby(_) => key.update(server.ok_or(tr("Connecter Emby"))?.account_key()),
     }
     let path = root.join(format!("{:x}.flac", key.finalize()));
     if path.is_file() {
@@ -161,9 +164,24 @@ fn prepare(
     }
     let bytes = model(&root)?;
     if job.strong_count() == 0 {
-        return Err("Annulé".into());
+        return Err(tr("Annulé").into());
     }
     let mut session = std::panic::catch_unwind(|| -> Result<Session> {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+            let exe = std::env::current_exe()?;
+            let dir = exe.parent().ok_or("Rumby.app")?;
+            for lib in [
+                dir.join("../Frameworks/libonnxruntime.dylib"),
+                "/opt/homebrew/lib/libonnxruntime.dylib".into(),
+                "/usr/local/lib/libonnxruntime.dylib".into(),
+            ] {
+                if lib.is_file() {
+                    ort::init_from(lib.to_string_lossy()).commit()?;
+                    break;
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         if std::env::var_os("ORT_DYLIB_PATH").is_none() {
             for name in [
@@ -183,9 +201,12 @@ fn prepare(
             .with_intra_threads(4)?
             .commit_from_memory(&bytes)?)
     })
-    .map_err(|_| "Vérifiez ONNX Runtime ≥ 1.22 et ORT_DYLIB_PATH.")??;
+    .map_err(|_| tr("Vérifiez ONNX Runtime ≥ 1.22 et ORT_DYLIB_PATH."))??;
     let input = match &track.source {
         TrackSource::File(path) => MediaInput::local(fs::canonicalize(path)?),
+        TrackSource::Remote(source, id) => {
+            MediaInput::remote(super::sources::resolve(source, id)?)?
+        }
         TrackSource::Emby(id) => MediaInput::emby(server.unwrap().emby.clone(), id)?,
     };
     let mut cmd = platform::command("ffmpeg");
@@ -228,7 +249,7 @@ fn prepare(
             break;
         }
         if filled % 8 != 0 {
-            return Err("PCM incomplet".into());
+            return Err(tr("PCM incomplet").into());
         }
         pcm[filled..].fill(0);
         let count = STEP.min(filled / 8 - EDGE);
@@ -255,13 +276,13 @@ fn prepare(
         filled -= STEP * 8;
     }
     if job.strong_count() == 0 {
-        return Err("Annulé".into());
+        return Err(tr("Annulé").into());
     }
     drop(writer);
-    decoder.wait("Décodage instrumental")?;
-    encoder.wait("Encodage instrumental")?;
+    decoder.wait(tr("Décodage instrumental"))?;
+    encoder.wait(tr("Encodage instrumental"))?;
     if frames == 0 || frames as f64 / 44100. + 2. < track.duration {
-        return Err("Piste instrumentale incomplète".into());
+        return Err(tr("Piste instrumentale incomplète").into());
     }
     fs::rename(&part.0, &path)?;
     Ok(path)
@@ -298,7 +319,7 @@ fn separate(pcm: &[u8], infer: impl FnOnce(Vec<f32>) -> Result<Vec<f32>>) -> Res
     }
     let data = infer(data)?;
     if data.len() != 4 * BINS * TIME {
-        return Err("Dimensions MDX incorrectes".into());
+        return Err(tr("Dimensions MDX incorrectes").into());
     }
     let mut output = vec![0.; SIZE * 2];
     for c in 0..2 {
@@ -344,6 +365,7 @@ fn stereo_round_trip() {
 #[ignore = "Requires RUMBY_TEST_SONG, FFmpeg and ONNX Runtime"]
 fn real_model() {
     let track = Track {
+        source_id: None,
         source: TrackSource::File(std::env::var_os("RUMBY_TEST_SONG").unwrap().into()),
         playlist_item_id: None,
         title: String::new(),

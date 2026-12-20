@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 mod appearance;
 mod artwork;
 mod catalog;
@@ -5,14 +6,18 @@ mod columns;
 mod controls;
 mod dialogs;
 mod filters;
+mod help;
+mod i18n;
 mod instrumental;
 mod karaoke;
 mod library;
+mod listening;
 mod mcp;
+mod windows;
 pub(crate) use mcp::run_stdio as run_mcp;
 mod mcp_export;
 mod mcp_tools;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod media_keys;
 #[cfg(windows)]
 #[path = "media_keys_windows.rs"]
@@ -23,11 +28,11 @@ mod playlist_edit;
 mod preferences;
 mod session;
 mod shuffle;
+pub(crate) mod sources;
 mod view;
 mod waveform;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -42,9 +47,9 @@ use appearance::{SystemPalettes, Theme};
 use catalog::{Cache, Catalog};
 use columns::{ArtistAlbumOrder, ColumnContext, TrackOrder};
 use filters::{PlaylistFacets, PlaylistFilters, QualityFilter};
+pub(crate) use library::TrackSource;
 use library::{
     Artwork, CoverKey, Details, Folder, Item, Lyric, PAGE_SIZE, Page, Query, Server, Track,
-    TrackSource,
 };
 use playback::{Playback, Settings};
 use preferences::{
@@ -59,25 +64,24 @@ pub fn run() -> Result<()> {
     let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!(
         "../../assets/rumby.png"
     ))?);
-    let preferences = Preferences::load();
-    let interface = preferences.as_ref().ok().map(|prefs| &prefs.interface);
-    let window_size = interface.map_or(
-        InterfacePreferences::default().window_size,
-        InterfacePreferences::window_size,
-    );
+    let preferences = Preferences::load_desktop();
+    let viewport = preferences
+        .as_ref()
+        .map(|p| &p.interface)
+        .unwrap_or(&InterfacePreferences::default())
+        .player_viewport();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("Rumby")
-            .with_icon(icon.clone())
-            .with_inner_size(window_size)
-            .with_maximized(interface.is_some_and(|interface| interface.maximized))
-            .with_min_inner_size(MIN_WINDOW_SIZE),
+        // Glow applies identical screen-space noise to each translucent
+        // fragment. It accumulates into a diagonal weave in smoke and beams.
+        dithering: false,
+        viewport: viewport.with_app_id("Rumby").with_icon(icon.clone()),
         ..Default::default()
     };
     eframe::run_native(
         "Rumby",
         options,
         Box::new(move |cc| {
+            appearance::install_fonts(&cc.egui_ctx);
             let app_icon = cc.egui_ctx.load_texture(
                 "Icône Rumby",
                 egui::ColorImage::from_rgba_unmultiplied(
@@ -261,17 +265,30 @@ enum RepeatMode {
 }
 
 enum Message {
+    Local(
+        String,
+        sources::local::Job,
+        std::result::Result<Vec<sources::Entry>, String>,
+    ),
+    ServerPlaylists(u64, String, Vec<sources::ServerPlaylist>),
+    SourceCached(u64, String, Vec<sources::Entry>),
+    Source(
+        u64,
+        String,
+        std::result::Result<Vec<sources::Entry>, String>,
+    ),
     Instrumental(
         std::sync::Weak<std::sync::atomic::AtomicUsize>,
         std::result::Result<PathBuf, String>,
     ),
     PlaybackChanged,
     Shutdown,
+    #[cfg(not(target_os = "macos"))]
     MediaKey(media_keys::Action),
     Mcp(mcp::Call),
     McpCompleted(Box<mcp_tools::Completed>),
     McpExport(std::result::Result<Option<PathBuf>, String>),
-    Connection(std::result::Result<Server, String>),
+    Connection(u64, std::result::Result<Server, String>),
     Folders(u64, std::result::Result<Vec<Folder>, String>),
     PlaylistEdited(playlist_edit::Completed),
     Cached(Cache, std::result::Result<Option<Catalog>, String>),
@@ -303,6 +320,32 @@ struct FolderPicker {
     version: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Hash)]
+enum SettingsPage {
+    General,
+    Sources,
+    Appearance,
+    Karaoke,
+}
+
+impl SettingsPage {
+    fn at_startup(configs: &[sources::Config]) -> Option<Self> {
+        // Disabled and offline sources are configured, too.
+        configs.is_empty().then_some(Self::Sources)
+    }
+}
+
+#[test]
+fn startup_only_requests_setup_for_an_empty_source_list() {
+    assert!(SettingsPage::at_startup(&[]).is_some_and(|p| p == SettingsPage::Sources));
+    for enabled in [true, false] {
+        let config =
+            serde_json::from_value(serde_json::json!({"enabled": enabled, "name": "Music"}))
+                .unwrap();
+        assert!(SettingsPage::at_startup(&[config]).is_none());
+    }
+}
+
 struct Desktop {
     app_icon: TextureHandle,
     send: Sender<Message>,
@@ -316,12 +359,15 @@ struct Desktop {
     sync_cancel: Option<Arc<AtomicBool>>,
     next_sync: Option<Instant>,
     sync_note: Option<String>,
-    address: String,
-    token: String,
-    user: String,
+    catalog_id: Option<String>,
+    connection_version: u64,
     settings_open: bool,
-    appearance_open: bool,
+    info_page: Option<help::Page>,
+    sources: sources::Sources,
+    settings_page: SettingsPage,
+    draft_karaoke: karaoke::Settings,
     draft_theme: Theme,
+    draft_language: i18n::Language,
     system_palettes: SystemPalettes,
     connection_error: Option<String>,
     connecting: bool,
@@ -367,12 +413,14 @@ struct Desktop {
     grid_order: VecDeque<CoverKey>,
     interface: InterfacePreferences,
     save_interface_at: Option<Instant>,
+    pending_resize: Option<windows::PendingResize>,
 
     queue: VecDeque<Track>,
     program: Program,
     shuffle: Shuffle,
     waiting_for_shuffle: bool,
     forward: Vec<Track>,
+    listening: listening::Listening,
     history: Vec<Track>,
     current: Option<Track>,
     follow_playing: bool,
@@ -398,7 +446,7 @@ struct Desktop {
     karaoke: karaoke::Karaoke,
     playback: Playback,
     waveform: waveform::Waveform,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     media_keys: Option<media_keys::MediaKeys>,
     pending_seek: Option<f64>,
     error: Option<String>,
@@ -415,15 +463,17 @@ impl Desktop {
             Ok(preferences) => (preferences, None),
             Err(err) => (
                 Preferences::default(),
-                Some(format!("Réglages illisibles · {err}")),
+                Some(msg!("Réglages illisibles · {err}", [err])),
             ),
         };
         let startup_session = ListeningSession::load()
             .inspect_err(|error| eprintln!("Session de lecture Rumby · {error}"))
             .unwrap_or_default();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let media_keys = media_keys::MediaKeys::start(send.clone());
         let system_palettes = SystemPalettes::load();
+        let draft_language = preferences.interface.language;
+        draft_language.activate();
         let draft_theme = preferences.interface.theme;
         appearance::apply(ctx, draft_theme.palette(&system_palettes));
         let mut desktop = Self {
@@ -439,12 +489,15 @@ impl Desktop {
             sync_cancel: None,
             next_sync: None,
             sync_note: None,
-            address: env::var("EMBY_URL").unwrap_or(preferences.address),
-            token: env::var("EMBY_TOKEN").unwrap_or(preferences.token),
-            user: env::var("EMBY_USER_ID").unwrap_or(preferences.user),
+            catalog_id: preferences.catalog_id,
+            connection_version: 0,
             settings_open: false,
-            appearance_open: false,
+            info_page: None,
+            sources: sources::Sources::new(preferences.sources),
+            settings_page: SettingsPage::General,
+            draft_karaoke: preferences.interface.karaoke,
             draft_theme,
+            draft_language,
             system_palettes,
             connection_error: None,
             connecting: false,
@@ -490,12 +543,14 @@ impl Desktop {
             grid_order: VecDeque::new(),
             interface: preferences.interface,
             save_interface_at: None,
+            pending_resize: None,
 
             queue: VecDeque::new(),
             program: Program::default(),
             shuffle: Shuffle::default(),
             waiting_for_shuffle: false,
             forward: Vec::new(),
+            listening: listening::Listening::load(),
             history: Vec::new(),
             current: None,
             follow_playing: false,
@@ -521,7 +576,7 @@ impl Desktop {
             karaoke: karaoke::Karaoke::default(),
             playback: Playback::new(ctx),
             waveform: waveform::Waveform::default(),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             media_keys,
             pending_seek: None,
             error: None,
@@ -530,8 +585,21 @@ impl Desktop {
             desktop.set_mcp_enabled(true, ctx);
         }
         desktop.refresh_outputs(ctx);
-        if !desktop.address.is_empty() && !desktop.token.is_empty() {
-            desktop.connect(ctx);
+        desktop.sources.cache = Cache::shared(desktop.catalog_id.as_deref()).ok();
+        let resume = desktop.startup_session.as_ref().and_then(|session| {
+            desktop.sources.emby_servers().find_map(|(config, server)| {
+                (session.library_source.as_ref() == Some(&config.key())
+                    || session.emby_account.as_ref() == Some(&server.account_key()))
+                .then_some(server)
+            })
+        });
+        if let Some(server) = resume {
+            desktop.select_library(server, ctx);
+        }
+        desktop.refresh_sources(ctx);
+        if let Some(page) = SettingsPage::at_startup(&desktop.sources.configs) {
+            desktop.settings_page = page;
+            desktop.open_settings(ctx);
         }
         desktop
     }
@@ -590,14 +658,18 @@ impl Desktop {
 
     fn load(&mut self, slot: Slot, reset: bool, ctx: &Context) {
         let server = self.server.clone();
-        let catalog = self.catalog.clone();
+        let catalog = self.library_catalog().cloned();
         let scoped = self.active_folders().is_some();
-        if (server.is_none() || scoped) && catalog.is_none() {
-            return;
-        }
         let Some(mut query) = self.listing_query(slot) else {
             return;
         };
+        let personal = match &query {
+            Query::Playlist(id) => self.personal_query(id),
+            _ => None,
+        };
+        if (server.is_none() || scoped) && catalog.is_none() && personal.is_none() {
+            return;
+        }
         let quality = match &mut query {
             Query::Tracks { quality, .. } => quality.take(),
             _ => None,
@@ -615,7 +687,10 @@ impl Desktop {
         };
         let listing = &mut self.listings[slot as usize];
         if reset {
-            if matches!(slot, Slot::Tracks | Slot::PlaylistTracks) && self.playback_modes.shuffle {
+            if personal.is_none()
+                && matches!(slot, Slot::Tracks | Slot::PlaylistTracks)
+                && self.playback_modes.shuffle
+            {
                 self.forward.clear();
             }
             listing.items.clear();
@@ -636,8 +711,15 @@ impl Desktop {
         let version = listing.version;
         let start = listing.items.len();
         self.background(ctx, move || {
-            let result = if let Some(catalog) = catalog.as_ref().filter(|catalog| {
+            let result = if let Some(personal) = personal {
+                let items = personal.items(catalog.as_deref());
+                Ok(Page {
+                    total_record_count: Some(items.len()),
+                    items,
+                })
+            } else if let Some(catalog) = catalog.as_ref().filter(|catalog| {
                 server.is_none()
+                    || matches!(&query, Query::Playlist(id) if id.contains(':'))
                     || (!refresh_playlist
                         && !matches!(&query, Query::Playlist(id) if catalog.playlist(id).is_none()))
             }) {
@@ -707,36 +789,10 @@ impl Desktop {
         if self.save_interface_at.take().is_some()
             && let Err(error) = Preferences::save_interface(&self.interface)
         {
-            self.preferences_error =
-                Some(format!("Impossible d’enregistrer l’affichage · {error}"));
-        }
-    }
-
-    fn remember_window_size(&mut self, ctx: &Context) {
-        let (size, maximized, fullscreen) = ctx.input(|input| {
-            (
-                input.viewport_rect().size(),
-                input
-                    .viewport()
-                    .maximized
-                    .unwrap_or(self.interface.maximized),
-                input.viewport().fullscreen.unwrap_or(false),
-            )
-        });
-        let size = [size.x.round(), size.y.round()];
-        let mut changed = self.interface.maximized != maximized;
-        self.interface.maximized = maximized;
-        if !maximized
-            && !fullscreen
-            && size[0] >= MIN_WINDOW_SIZE[0]
-            && size[1] >= MIN_WINDOW_SIZE[1]
-            && size != self.interface.window_size
-        {
-            self.interface.window_size = size;
-            changed = true;
-        }
-        if changed {
-            self.interface_changed(ctx);
+            self.preferences_error = Some(msg!(
+                "Impossible d’enregistrer l’affichage · {error}",
+                [error]
+            ));
         }
     }
 
@@ -802,6 +858,7 @@ impl Desktop {
             self.pending_playlist = None;
             self.play_playlist(ctx);
         } else if !same {
+            self.listening.close_editor();
             if !play {
                 self.pending_playlist = None;
             }
@@ -821,6 +878,16 @@ impl Desktop {
             return;
         }
         let version = self.grid_cover_version;
+        if key.id.starts_with("art-") && key.tag == "full" {
+            let cache = self.sources.cache.clone();
+            self.background(ctx, move || {
+                let image = cache
+                    .and_then(|c| c.cover(&key).ok().flatten())
+                    .and_then(|data| library::image(&data));
+                Message::GridCover(version, key, image)
+            });
+            return;
+        }
         let cache = self.cache.clone();
         let server = self.server.clone();
         let fallback = self
@@ -847,22 +914,22 @@ impl Desktop {
     }
 
     fn install_catalog(&mut self, catalog: Arc<Catalog>, ctx: &Context) {
-        (self.genres, self.years) = catalog.facets();
         self.grid_covers.retain(|_, cover| cover.is_some());
         if self.active_folders().is_some() {
             let ids = catalog.track_ids();
             self.keep_synced_tracks(&ids);
         }
+        self.sources
+            .install_library(self.emby_account.as_deref(), catalog.clone());
         self.catalog = Some(catalog);
-        self.rebind_selection();
-        self.selection_key = None;
-        self.refresh_catalog_views(ctx);
+        self.sources.dirty = true;
+        self.refresh_library(ctx);
     }
 
     fn keep_synced_tracks(&mut self, ids: &HashSet<&str>) {
         let allowed = |track: &Track| match &track.source {
             TrackSource::Emby(id) => ids.contains(id.as_str()),
-            TrackSource::File(_) => true,
+            TrackSource::File(_) | TrackSource::Remote(..) => true,
         };
         let queued = self.queue.len();
         self.queue.retain(allowed);
@@ -888,7 +955,7 @@ impl Desktop {
         self.sync_version += 1;
         let version = self.sync_version;
         self.next_sync = None;
-        self.sync_note = Some("Synchronisation Emby en cours…".into());
+        self.sync_note = Some(tr("Synchronisation Emby en cours…").into());
         let send = self.send.clone();
         let progress_ctx = ctx.clone();
         self.background(ctx, move || {
@@ -914,7 +981,7 @@ impl Desktop {
                 cache.sync_covers(&catalog, &server, &cancelled, |done, total| {
                     publish(Message::SyncProgress(
                         version,
-                        format!("Pochettes Emby · {done}/{total}"),
+                        msg!("Pochettes Emby · {done}/{total}", [done, total]),
                     ));
                 })
             })();
@@ -924,9 +991,11 @@ impl Desktop {
 
     fn save_preferences(&mut self) -> bool {
         let preferences = Preferences {
-            address: self.address.trim().to_string(),
-            token: self.token.trim().to_string(),
-            user: self.user.trim().to_string(),
+            sources: self.sources.configs.clone(),
+            catalog_id: self.catalog_id.clone(),
+            address: String::new(),
+            token: String::new(),
+            user: String::new(),
             emby_folders: self.emby_folders.clone(),
             audio: self.settings.clone(),
             mcp: self.mcp_settings.clone(),
@@ -936,7 +1005,7 @@ impl Desktop {
         self.preferences_error = preferences
             .save()
             .err()
-            .map(|err| format!("Impossible d’enregistrer les réglages · {err}"));
+            .map(|err| msg!("Impossible d’enregistrer les réglages · {err}", [err]));
         self.preferences_error.is_none()
     }
 
@@ -947,9 +1016,10 @@ impl Desktop {
     fn editing_connected_account(&self) -> bool {
         !self.connecting
             && self.server.is_some()
-            && Server::from_settings(&self.address, &self.token, &self.user)
-                .ok()
-                .is_some_and(|server| self.emby_account.as_ref() == Some(&server.account_key()))
+            && self
+                .sources
+                .library_config(self.emby_account.as_deref())
+                .is_some()
     }
 
     fn browse_folders(&mut self, ctx: &Context) {
@@ -975,16 +1045,30 @@ impl Desktop {
     }
 
     fn open_settings(&mut self, ctx: &Context) {
+        self.sources.begin_edit();
+        self.draft_language = self.interface.language;
         self.draft_audio = self.settings.clone();
+        self.draft_karaoke = self.interface.karaoke;
         self.folder_picker.draft = self.active_folders().cloned();
         self.settings_open = true;
         #[cfg(windows)]
         self.refresh_outputs(ctx);
+        let artwork = self.system_palettes.artwork;
         self.system_palettes = SystemPalettes::load();
+        self.system_palettes.artwork = artwork;
         self.preview_theme(self.interface.theme, ctx);
         if self.server.is_some() && !self.connecting {
             self.folder_picker.path.clear();
             self.browse_folders(ctx);
+        }
+    }
+
+    fn artwork_theme(&mut self, ctx: &Context, image: Option<&egui::ColorImage>) {
+        self.system_palettes.artwork = image
+            .map(appearance::artwork_palette)
+            .unwrap_or(appearance::Palette::RUMBY);
+        if self.draft_theme == Theme::Artwork {
+            self.preview_theme(Theme::Artwork, ctx)
         }
     }
 
@@ -995,11 +1079,21 @@ impl Desktop {
 
     fn close_settings(&mut self, ctx: &Context) {
         self.settings_open = false;
+        self.interface.language.activate();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
         self.preview_theme(self.interface.theme, ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn save_settings(&mut self, ctx: &Context) -> bool {
+        if let Err(e) = self.sources.validate() {
+            self.preferences_error = Some(e.to_string());
+            return false;
+        }
+        let old_sources = std::mem::replace(&mut self.sources.configs, self.sources.draft.clone());
+        let previous_karaoke = std::mem::replace(&mut self.interface.karaoke, self.draft_karaoke);
+        let previous_language =
+            std::mem::replace(&mut self.interface.language, self.draft_language);
         let previous_theme = std::mem::replace(&mut self.interface.theme, self.draft_theme);
         let previous = std::mem::replace(&mut self.settings, self.draft_audio.clone());
         let before_folders = self.emby_folders.clone();
@@ -1013,10 +1107,16 @@ impl Desktop {
             }
         }
         if !self.save_preferences() {
+            self.sources.configs = old_sources;
             self.settings = previous;
             self.emby_folders = before_folders;
+            self.interface.language = previous_language;
             self.interface.theme = previous_theme;
+            self.interface.karaoke = previous_karaoke;
             return false;
+        }
+        if self.sources.configs != old_sources {
+            self.refresh_sources(ctx);
         }
         if self.emby_folders != before_folders {
             self.switch_folders(ctx);
@@ -1034,6 +1134,8 @@ impl Desktop {
         self.sync_version += 1;
         self.next_sync = None;
         self.catalog = None;
+        self.sources.library = None;
+        self.sources.dirty = true;
         self.shuffle = Shuffle::default();
         self.playlist_edits.clear();
         self.genres.clear();
@@ -1076,7 +1178,7 @@ impl Desktop {
         let Some(cache) = self.cache.clone() else {
             return;
         };
-        self.sync_note = Some("Chargement des dossiers synchronisés…".into());
+        self.sync_note = Some(tr("Chargement des dossiers synchronisés…").into());
         self.background(ctx, move || {
             let result = cache.load().map_err(|err| err.to_string());
             Message::Cached(cache, result)
@@ -1084,7 +1186,7 @@ impl Desktop {
     }
 
     fn remove_emby_from_pending(&mut self) {
-        let local = |track: &Track| matches!(track.source, TrackSource::File(_));
+        let local = |track: &Track| !matches!(track.source, TrackSource::Emby(_));
         self.queue.retain(local);
         self.history.retain(local);
         self.forward.retain(local);
@@ -1099,7 +1201,10 @@ impl Desktop {
             match mcp::Listener::start(self.send.clone(), ctx.clone()) {
                 Ok(listener) => Some(listener),
                 Err(error) => {
-                    self.mcp_error = Some(format!("Impossible de lancer le serveur MCP · {error}"));
+                    self.mcp_error = Some(msg!(
+                        "Impossible de lancer le serveur MCP · {error}",
+                        [error]
+                    ));
                     return;
                 }
             }
@@ -1130,53 +1235,89 @@ impl Desktop {
         });
     }
 
-    fn connect(&mut self, ctx: &Context) {
-        if self.connecting {
+    fn reconcile_library(&mut self, ctx: &Context) {
+        if self
+            .sources
+            .library_config(self.emby_account.as_deref())
+            .is_some()
+        {
             return;
         }
-        let server = match Server::from_settings(&self.address, &self.token, &self.user) {
-            Ok(server) => server,
-            Err(err) => {
-                self.connection_error = Some(err.to_string());
-                return;
-            }
+        let only = {
+            let mut servers = self.sources.emby_servers().map(|(_, server)| server);
+            let first = servers.next();
+            first.filter(|_| servers.next().is_none())
         };
+        if let Some(server) = only {
+            self.select_library(server, ctx);
+        } else if self.emby_account.is_some() {
+            self.disconnect_library();
+        }
+    }
+
+    fn disconnect_library(&mut self) {
+        self.sources.release_library(self.emby_account.as_deref());
+        self.connection_version += 1;
+        self.connecting = false;
+        self.emby_account = None;
+        self.server = None;
+        self.cache = None;
         self.connection_error = None;
-        self.connecting = true;
+        self.sync_note = None;
+        self.clear_catalog();
+        self.folder_picker.draft = None;
+        self.folder_picker.path.clear();
+        self.folder_picker.contents = None;
+        self.folder_picker.version += 1;
+        self.playlist_dialog = None;
+        self.playlist_busy = false;
+        self.playlist_feedback = None;
+        self.remove_emby_from_pending();
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|track| matches!(track.source, TrackSource::Emby(_)))
+        {
+            self.playback.stop();
+            self.current = None;
+            self.waveform = waveform::Waveform::default();
+            self.follow_playing = false;
+            self.cover = None;
+            self.playing_artwork = None;
+            self.lyrics.clear();
+            self.instrumental = instrumental::Mode::Original;
+            self.detail_version += 1;
+            self.loading_details = false;
+        }
+    }
+
+    fn connect(&mut self, ctx: &Context) {
+        if let Some(server) = self
+            .sources
+            .library_config(self.emby_account.as_deref())
+            .and_then(sources::Config::server)
+        {
+            self.select_library(server, ctx);
+        }
+    }
+
+    fn select_library(&mut self, server: Server, ctx: &Context) {
         let account = server.account_key();
         if self.emby_account.as_ref() != Some(&account) {
-            self.clear_catalog();
+            self.disconnect_library();
             self.emby_account = Some(account);
             self.folder_picker.draft = self.active_folders().cloned();
-            self.folder_picker.path.clear();
-            self.folder_picker.contents = None;
-            self.folder_picker.version += 1;
-            self.playlist_dialog = None;
-            self.playlist_busy = false;
-            self.playlist_feedback = None;
-            self.server = None;
-            self.remove_emby_from_pending();
-            if self
-                .current
-                .as_ref()
-                .is_some_and(|track| matches!(track.source, TrackSource::Emby(_)))
-            {
-                self.playback.stop();
-                self.current = None;
-                self.waveform = waveform::Waveform::default();
-                self.follow_playing = false;
-                self.cover = None;
-                self.playing_artwork = None;
-                self.lyrics.clear();
-                self.instrumental = instrumental::Mode::Original;
-                self.detail_version += 1;
-                self.loading_details = false;
-            }
+        } else if self.connecting {
+            return;
         }
+        self.connection_version += 1;
+        let version = self.connection_version;
+        self.connection_error = None;
+        self.connecting = true;
         let cache = match Cache::for_server(&server) {
             Ok(cache) => Some(cache.with_folders(self.active_folders())),
             Err(error) => {
-                self.sync_note = Some(format!("Cache local indisponible · {error}"));
+                self.sync_note = Some(msg!("Cache local indisponible · {error}", [error]));
                 None
             }
         };
@@ -1190,7 +1331,7 @@ impl Desktop {
                 let _ = send.send(Message::Cached(cache, previous));
                 loaded_ctx.request_repaint();
             }
-            Message::Connection(server.connect().map_err(|err| err.to_string()))
+            Message::Connection(version, server.connect().map_err(|err| err.to_string()))
         });
     }
 
@@ -1307,8 +1448,7 @@ impl Desktop {
     fn track_artist(&self, track: &Track) -> Option<Item> {
         let id = track.artist_id.as_deref();
         let name = track.artist.split(", ").next().unwrap_or_default();
-        self.catalog
-            .as_ref()
+        self.library_catalog()
             .and_then(|catalog| catalog.artist(id, name))
             .or_else(|| {
                 self.listing(Slot::Artists)
@@ -1329,8 +1469,7 @@ impl Desktop {
 
     fn track_album(&self, track: &Track) -> Option<Item> {
         let id = track.album_id.as_ref()?;
-        self.catalog
-            .as_ref()
+        self.library_catalog()
             .and_then(|catalog| catalog.album(id))
             .or_else(|| {
                 self.listing(Slot::Albums)
@@ -1394,7 +1533,7 @@ impl Desktop {
             Tab::Playlists => self.playlist.as_ref(),
             Tab::Queue => None,
         };
-        let key = item.map(|item| {
+        let key = item.filter(|item| !item.id.contains(':')).map(|item| {
             (
                 item.id.clone(),
                 item.cover().or_else(|| Some(CoverKey::new(&item.id, ""))),
@@ -1443,7 +1582,7 @@ impl Desktop {
                     }
                     let detail = server
                         .as_ref()
-                        .ok_or("Fiche disponible après connexion à Emby.".to_string())
+                        .ok_or(tr("Fiche disponible après connexion à Emby.").to_string())
                         .and_then(|server| server.details(&id).map_err(|err| err.to_string()));
                     if let (Ok(detail), Some(cache)) = (&detail, &cache) {
                         let _ = cache.store_detail(&id, detail);
@@ -1455,13 +1594,16 @@ impl Desktop {
     }
 
     fn rebind_selection(&mut self) {
-        if let Some(catalog) = &self.catalog {
+        if let Some(catalog) = self.library_catalog().cloned() {
             self.artist = self
                 .artist
                 .as_ref()
                 .and_then(|item| catalog.artist(Some(&item.id), &item.name));
             self.album = self.album.as_ref().and_then(|item| catalog.album(&item.id));
             self.playlist = self.playlist.as_ref().and_then(|item| {
+                if listening::personal(&item.id) {
+                    return Some(item.clone());
+                }
                 catalog.playlist(&item.id).or_else(|| {
                     self.playlist_edits
                         .contains_key(&item.id)
@@ -1528,6 +1670,16 @@ impl Desktop {
     }
 
     fn play_program(&mut self, tracks: Vec<Track>, selected: Option<usize>, ctx: &Context) {
+        self.begin_program(tracks, selected, false, ctx);
+    }
+
+    fn begin_program(
+        &mut self,
+        tracks: Vec<Track>,
+        selected: Option<usize>,
+        mixed: bool,
+        ctx: &Context,
+    ) {
         if tracks.is_empty() {
             return;
         }
@@ -1540,7 +1692,9 @@ impl Desktop {
             }
         });
         let track = tracks[first].clone();
-        self.program = if shuffle && matches!(track.source, TrackSource::Emby(_)) {
+        self.program = if mixed {
+            Program::mixed(tracks, first, shuffle)
+        } else if shuffle && matches!(track.source, TrackSource::Emby(_)) {
             Program::default()
         } else {
             Program::new(tracks, Some(first), shuffle)
@@ -1569,7 +1723,8 @@ impl Desktop {
 
     fn shuffles_visible_tracks(&self) -> bool {
         self.playback_modes.shuffle
-            && (self.program.is_empty() || !self.program.contains_only_local_files())
+            && (self.program.is_empty()
+                || (!self.program.mixed && !self.program.independent_of_emby()))
     }
 
     fn shuffle_selection(&self, slot: Slot) -> ShuffleSelection {
@@ -1599,7 +1754,7 @@ impl Desktop {
     fn current_emby_id(&self) -> Option<&str> {
         match &self.current.as_ref()?.source {
             TrackSource::Emby(id) => Some(id),
-            TrackSource::File(_) => None,
+            TrackSource::File(_) | TrackSource::Remote(..) => None,
         }
     }
 
@@ -1614,8 +1769,8 @@ impl Desktop {
                 .last()
                 .or_else(|| self.queue.front())
                 .map_or_else(
-                    || self.program.contains_only_local_files(),
-                    |track| matches!(track.source, TrackSource::File(_)),
+                    || self.program.independent_of_emby(),
+                    |track| !matches!(track.source, TrackSource::Emby(_)),
                 )
     }
 
@@ -1667,7 +1822,10 @@ impl Desktop {
         }
         self.playback_modes = modes;
         if let Err(error) = Preferences::save_playback_modes(modes) {
-            let message = format!("Impossible d’enregistrer les modes de lecture · {error}");
+            let message = msg!(
+                "Impossible d’enregistrer les modes de lecture · {error}",
+                [error]
+            );
             self.preferences_error = Some(message.clone());
             self.error = Some(message);
         }
@@ -1684,6 +1842,7 @@ impl Desktop {
                 && self.catalog.is_none()
                 && self.sync_cancel.is_some())
             || (self.server.is_none()
+                && self.emby_account.is_some()
                 && (self.connecting && pending.emby_account.is_some()
                     || pending
                         .current
@@ -1694,6 +1853,7 @@ impl Desktop {
         }
         let mut session = self.startup_session.take().unwrap();
         session.keep_available(self.server.as_ref());
+        session.retain_tracks(|track| self.sources.available(track));
         if let Some(catalog) = self
             .catalog
             .as_ref()
@@ -1702,7 +1862,7 @@ impl Desktop {
             let ids = catalog.track_ids();
             session.retain_tracks(|track| match &track.source {
                 TrackSource::Emby(id) => ids.contains(id.as_str()),
-                TrackSource::File(_) => true,
+                TrackSource::File(_) | TrackSource::Remote(..) => true,
             });
         }
         if !session.queue.is_empty() {
@@ -1716,14 +1876,8 @@ impl Desktop {
             let position = session.resume_position(&track);
             self.set_track(track, position, ctx);
         } else {
-            self.next(ctx);
-            if self.current.is_none() {
-                session.queue = std::mem::take(&mut self.queue);
-                session.history = std::mem::take(&mut self.history);
-                session.program = std::mem::take(&mut self.program);
-                if session.program.is_empty() {
-                    self.startup_session = Some(session);
-                }
+            if !self.queue.is_empty() || !self.program.is_empty() {
+                self.next(ctx);
             }
         }
     }
@@ -1738,15 +1892,19 @@ impl Desktop {
         if let Some(track) = &mut current {
             track.duration = self.playback.duration;
         }
-        ListeningSession::new(
+        let mut session = ListeningSession::new(
             self.server.as_ref().map(Server::account_key),
             current,
             self.queue.clone(),
             self.program.clone(),
             self.history.clone(),
             self.playback.position(),
-        )
-        .save()
+        );
+        session.library_source = self
+            .sources
+            .library_config(self.emby_account.as_deref())
+            .map(sources::Config::key);
+        session.save()
     }
 
     fn play(&mut self, track: Track, ctx: &Context) {
@@ -1770,11 +1928,27 @@ impl Desktop {
         self.loading_details = true;
         self.pending_seek = None;
         self.playback.duration = track.duration;
+        let catalog_item = match &track.source {
+            TrackSource::Emby(id) => self.catalog.as_ref().and_then(|c| c.track(id)),
+            TrackSource::File(_) | TrackSource::Remote(..) => None,
+        };
+        self.karaoke.music = library::MusicTags {
+            genre: catalog_item
+                .and_then(|item| item.genres.as_ref())
+                .map(|genres| genres.join("/"))
+                .unwrap_or_default(),
+            year: catalog_item.and_then(Item::year),
+            bpm: None,
+        };
         self.current = Some(track.clone());
         self.restart(position);
         self.waveform.load(&track.source, self.server.as_ref(), ctx);
         let server = self.server.clone();
-        let cache = self.cache.clone();
+        let cache = if matches!(track.source, TrackSource::File(_)) {
+            self.sources.cache.clone()
+        } else {
+            self.cache.clone()
+        };
         let fallback = track
             .cover
             .as_ref()
@@ -1899,7 +2073,13 @@ impl Desktop {
     fn previous(&mut self, ctx: &Context) {
         if self.playback.position() > 3.0 {
             self.restart(0.0);
-        } else if !self.awaiting_scoped_catalog()
+        } else {
+            self.previous_track(ctx);
+        }
+    }
+
+    fn previous_track(&mut self, ctx: &Context) {
+        if !self.awaiting_scoped_catalog()
             && let Some(track) = self.history.pop()
         {
             if let Some(current) = self.current.take() {
@@ -1919,10 +2099,12 @@ impl Desktop {
 }
 
 fn khz(rate: u32) -> String {
-    format!(
-        "{} kHz",
-        (f64::from(rate) / 1000.0).to_string().replace('.', ",")
-    )
+    let text = format!("{} kHz", f64::from(rate) / 1000.);
+    if i18n::Language::current() == i18n::Language::En {
+        text
+    } else {
+        text.replace('.', ",")
+    }
 }
 
 fn random_index(length: usize) -> usize {
@@ -1934,7 +2116,22 @@ fn random_index(length: usize) -> usize {
 impl Desktop {
     fn handle_message(&mut self, message: Message, ctx: &Context) {
         match message {
+            Message::Local(key, job, result) => self.finish_local(key, job, result, ctx),
+            Message::ServerPlaylists(version, key, playlists) => {
+                self.sources.playlists(version, &key, playlists)
+            }
+            Message::SourceCached(version, key, rows) => self.sources.cached(version, &key, rows),
+            Message::Source(version, key, result) => {
+                if !self
+                    .sources
+                    .library_config(self.emby_account.as_deref())
+                    .is_some_and(|c| c.key() == key)
+                {
+                    self.sources.received(version, key, result);
+                }
+            }
             Message::PlaybackChanged | Message::Shutdown => {}
+            #[cfg(not(target_os = "macos"))]
             Message::MediaKey(action) => self.handle_media_key(action, ctx),
             Message::Mcp(call) => self.handle_mcp(call, ctx),
             Message::McpCompleted(completed) => self.finish_mcp(*completed, ctx),
@@ -1946,7 +2143,10 @@ impl Desktop {
                     Err(error) => mcp_export::Status::Failed(error),
                 };
             }
-            Message::Connection(result) => {
+            Message::Connection(version, result) => {
+                if version != self.connection_version {
+                    return;
+                }
                 self.connecting = false;
                 match result {
                     Ok(server) => self.set_server(server, ctx),
@@ -1958,6 +2158,8 @@ impl Desktop {
                         {
                             self.next_sync = Some(Instant::now() + Duration::from_secs(60));
                         }
+                        self.sources
+                            .library_error(self.emby_account.as_deref(), error.clone());
                         self.connection_error = Some(error);
                     }
                 }
@@ -1973,7 +2175,7 @@ impl Desktop {
                         self.install_catalog(Arc::new(catalog), ctx);
                     }
                     Ok(_) => {}
-                    Err(error) => self.sync_note = Some(format!("Cache local · {error}")),
+                    Err(error) => self.sync_note = Some(msg!("Cache local · {error}", [error])),
                 }
                 if self.next_sync.is_none() {
                     self.start_sync(ctx);
@@ -1991,10 +2193,12 @@ impl Desktop {
                 self.sync_cancel = None;
                 self.next_sync = Some(Instant::now() + SYNC_INTERVAL);
                 self.sync_note = Some(match result {
-                    Ok(()) => "Bibliothèque synchronisée".to_string(),
+                    Ok(()) => tr("Bibliothèque synchronisée").to_string(),
                     Err(error) => {
+                        self.sources
+                            .library_error(self.emby_account.as_deref(), error.clone());
                         eprintln!("Synchronisation Emby · {error}");
-                        format!("Synchronisation Emby · {error}")
+                        msg!("Synchronisation Emby · {error}", [error])
                     }
                 });
             }
@@ -2027,7 +2231,12 @@ impl Desktop {
                         }
                         listing.order = None;
                         listing.active = None;
-                        listing.total = page.total_record_count;
+                        // Playlists are fetched in full. Include the pinned entries already shown.
+                        listing.total = if slot == Slot::Playlists {
+                            Some(listing.items.len())
+                        } else {
+                            page.total_record_count
+                        };
                         listing.more = count > 0
                             && listing
                                 .total
@@ -2065,10 +2274,17 @@ impl Desktop {
                 }
             }
             Message::Details(version, details) if version == self.detail_version => {
+                self.artwork_theme(ctx, details.cover.as_ref());
                 self.cover = details
                     .cover
                     .map(|cover| ctx.load_texture("Pochette", cover, TextureOptions::LINEAR));
                 self.playing_artwork = details.artwork;
+                let music = &mut self.karaoke.music;
+                if music.genre.is_empty() {
+                    music.genre = details.music.genre;
+                }
+                music.year = music.year.or(details.music.year);
+                music.bpm = details.music.bpm;
                 self.lyrics = details.lyrics;
                 self.loading_details = false;
             }
@@ -2080,6 +2296,7 @@ impl Desktop {
                         image.size[0].max(image.size[1]) > cover.size()[0].max(cover.size()[1])
                     })
                 {
+                    self.artwork_theme(ctx, Some(&image));
                     self.cover = Some(ctx.load_texture(
                         "Pochette en haute définition",
                         image,
@@ -2184,6 +2401,7 @@ impl Desktop {
             match result {
                 Ok(()) => {
                     self.finish_track(ctx);
+                    self.playback.discard_unclaimed_join();
                     if !self.playback.running()
                         && (!self.waiting_for_shuffle || self.awaiting_scoped_catalog())
                     {
@@ -2197,12 +2415,39 @@ impl Desktop {
                 }
             }
         }
+        self.record_listening();
+        if self.settings.gapless
+            && self.playback.running()
+            && self.playback.duration > 0.
+            && self.playback.duration - self.playback.position() <= 12.
+        {
+            let next = if self.playback_modes.repeat == RepeatMode::One {
+                self.current.as_ref()
+            } else if self.can_use_program() {
+                self.forward
+                    .last()
+                    .or_else(|| self.queue.front())
+                    .or_else(|| {
+                        if self.playback_modes.shuffle {
+                            None
+                        } else {
+                            self.program.upcoming(self.playback_modes.repeat)
+                        }
+                    })
+            } else {
+                None
+            };
+            self.playback.preload(
+                next.filter(|t| !matches!(t.source, TrackSource::Remote(..)) || t.duration > 0.),
+            );
+        }
+        self.refresh_library(ctx);
         self.start_automatically(ctx);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         self.update_media_keys();
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn update_media_keys(&self) {
         if let Some(media_keys) = &self.media_keys {
             media_keys.update(self);
@@ -2219,7 +2464,17 @@ impl Desktop {
                 ctx.request_repaint_after(remaining);
             }
         }
-        if !self.settings_open {
+        if !self.settings_open && self.info_page.is_none() {
+            if self.playlist_dialog.is_none() {
+                if !self.karaoke.open
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1))
+                {
+                    self.set_mini_player(ctx, false);
+                    self.info_page = Some(help::Page::Help);
+                    return;
+                }
+                self.player_shortcuts(ctx);
+            }
             let dropped = ctx.input(|input| {
                 input
                     .raw
@@ -2325,10 +2580,10 @@ impl DesktopApp {
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("rumby-settings"),
             egui::ViewportBuilder::default()
-                .with_title("Réglages de Rumby")
+                .with_title(tr("Réglages de Rumby"))
                 .with_app_id("Rumby")
-                .with_inner_size([620.0, 610.0])
-                .with_min_inner_size([440.0, 390.0]),
+                .with_inner_size([1080.0, 740.0])
+                .with_min_inner_size([760.0, 480.0]),
             |ui, _| self.state.lock().unwrap().show_settings(ui),
         );
     }
@@ -2365,9 +2620,10 @@ impl eframe::App for DesktopApp {
             let mut desktop = self.state.lock().unwrap();
             desktop.remember_window_size(ui.ctx());
             desktop.show(ui);
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             desktop.update_media_keys();
         }
+        self.player_windows(ui.ctx());
         self.settings_window(ui.ctx());
         self.show_artwork_window(ui.ctx());
         #[cfg(windows)]

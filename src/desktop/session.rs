@@ -11,6 +11,8 @@ use crate::{Result, source::valid_item_id};
 #[serde(default)]
 pub(super) struct ListeningSession {
     pub emby_account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_source: Option<String>,
     pub current: Option<Track>,
     #[serde(rename = "manual_queue")]
     pub queue: VecDeque<Track>,
@@ -24,6 +26,7 @@ pub(super) struct ListeningSession {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Program {
+    pub mixed: bool,
     tracks: Vec<Track>,
     pending: VecDeque<usize>,
 }
@@ -34,21 +37,40 @@ impl Program {
         let pending = (first..tracks.len())
             .filter(|index| Some(*index) != selected)
             .collect();
-        Self { tracks, pending }
+        Self {
+            tracks,
+            pending,
+            mixed: false,
+        }
+    }
+
+    pub fn mixed(tracks: Vec<Track>, first: usize, shuffle: bool) -> Self {
+        Self {
+            mixed: true,
+            ..Self::new(tracks, Some(first), shuffle)
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
 
-    pub fn contains_only_local_files(&self) -> bool {
+    pub fn independent_of_emby(&self) -> bool {
         self.tracks
             .iter()
-            .all(|track| matches!(track.source, TrackSource::File(_)))
+            .all(|track| !matches!(track.source, TrackSource::Emby(_)))
     }
 
     pub fn can_advance(&self, repeat: RepeatMode) -> bool {
         !self.pending.is_empty() || (repeat == RepeatMode::All && !self.tracks.is_empty())
+    }
+
+    pub fn upcoming(&self, repeat: RepeatMode) -> Option<&Track> {
+        match self.pending.front() {
+            Some(&index) => self.tracks.get(index),
+            None if repeat == RepeatMode::All => self.tracks.first(),
+            None => None,
+        }
     }
 
     pub fn next(&mut self, shuffle: bool, repeat: RepeatMode) -> Option<Track> {
@@ -107,6 +129,7 @@ impl ListeningSession {
     ) -> Self {
         Self {
             emby_account,
+            library_source: None,
             current,
             queue,
             program,
@@ -128,6 +151,7 @@ impl ListeningSession {
         let available = |track: &Track| match &track.source {
             TrackSource::Emby(id) => same_account && valid_item_id(id),
             TrackSource::File(path) => path.is_file(),
+            TrackSource::Remote(..) => true,
         };
         self.retain_tracks(available);
     }
@@ -165,6 +189,22 @@ mod tests {
 
     use super::*;
     use crate::desktop::library::Item;
+
+    #[test]
+    fn preloading_never_consumes_the_next_title() {
+        let a = Track::local("a.flac".into());
+        let b = Track::local("b.flac".into());
+        let mut program = Program::new(vec![a.clone(), b.clone()], Some(0), false);
+        for _ in 0..2 {
+            assert_eq!(program.upcoming(RepeatMode::Off).unwrap().source, b.source);
+        }
+        assert_eq!(
+            program.next(false, RepeatMode::Off).unwrap().source,
+            b.source
+        );
+        assert!(program.upcoming(RepeatMode::Off).is_none());
+        assert_eq!(program.upcoming(RepeatMode::All).unwrap().source, a.source);
+    }
 
     #[test]
     fn session_preserves_queue_order_and_non_utf8_file_names() {

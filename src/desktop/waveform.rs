@@ -96,6 +96,9 @@ fn decode(
     }
     let input = match source {
         TrackSource::Emby(id) => MediaInput::emby(emby?, id).ok()?,
+        TrackSource::Remote(source, id) => {
+            MediaInput::remote(super::sources::resolve(source, id).ok()?).ok()?
+        }
         TrackSource::File(path) => MediaInput::local(std::fs::canonicalize(path).ok()?),
     };
     let mut command = crate::platform::command("ffmpeg");

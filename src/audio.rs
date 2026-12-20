@@ -1,20 +1,29 @@
-#[cfg(all(feature = "desktop", not(windows)))]
+#[cfg(all(feature = "desktop", not(any(windows, target_os = "macos"))))]
 use std::io::Write;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::io::{self, BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::thread;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::play;
 mod buffer;
+#[cfg(feature = "desktop")]
+mod effects;
+mod sequence;
+#[cfg(feature = "desktop")]
+pub(crate) use effects::{BANDS, Effects, Gain};
 mod meter;
 #[cfg(any(windows, test))]
 mod quantize;
@@ -23,12 +32,12 @@ mod rates;
 #[cfg(windows)]
 pub(crate) mod windows;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use crate::Process;
 use crate::media::MediaInput;
 use crate::{Options, Result};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const PIPEWIRE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const RESAMPLE_HEADROOM_DB: u32 = 4;
 
@@ -45,6 +54,26 @@ pub struct AudioFormat {
 }
 
 impl AudioFormat {
+    pub(crate) fn report(&self) {
+        println!(
+            "@source {} {} {} {} {:.6}",
+            self.codec, self.rate, self.bits, self.channels, self.duration
+        );
+        println!(
+            "@technical {} {} {} {} {} {} {}",
+            self.codec,
+            self.rate,
+            self.channels,
+            self.bits,
+            self.bitrate,
+            self.bpm,
+            if self.container.is_empty() {
+                "-"
+            } else {
+                &self.container
+            }
+        );
+    }
     pub fn probe(input: &MediaInput) -> Result<Self> {
         let mut probe = crate::platform::command("ffprobe");
         probe.env_remove("EMBY_TOKEN").args([
@@ -114,13 +143,13 @@ pub struct OutputFormat {
 #[derive(Clone, Copy)]
 enum Resampler {
     Soxr,
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     Kaiser,
 }
 
 impl Resampler {
     fn preferred() -> Self {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if !crate::platform::command("ffmpeg")
             .env_remove("EMBY_TOKEN")
             .args(["-hide_banner", "-buildconf"])
@@ -137,7 +166,7 @@ impl Resampler {
     fn filter(self, rate: u32) -> String {
         let settings = match self {
             Self::Soxr => "resampler=soxr:precision=33",
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             Self::Kaiser => {
                 "resampler=swr:filter_type=kaiser:filter_size=256:kaiser_beta=14:phase_shift=12:exact_rational=1:cutoff=0.97"
             }
@@ -149,7 +178,7 @@ impl Resampler {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn ffmpeg_has_soxr(build_config: &[u8]) -> bool {
     build_config
         .split(u8::is_ascii_whitespace)
@@ -186,7 +215,7 @@ impl OutputFormat {
     pub fn processing(&self) -> String {
         let algorithm = match self.resampler {
             Some(Resampler::Soxr) => "SoXR · précision 33 bits",
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             Some(Resampler::Kaiser) => "FFmpeg SWR · Kaiser 256",
             None => return "fréquence source conservée".into(),
         };
@@ -194,7 +223,7 @@ impl OutputFormat {
     }
 }
 
-fn decoder(input: &MediaInput, output: &OutputFormat, start: f64) -> Command {
+fn decoder(input: &MediaInput, output: &OutputFormat, start: f64, _source_rate: u32) -> Command {
     let (codec, muxer) = match (output.wide_pcm, cfg!(target_endian = "little")) {
         (true, true) => ("pcm_s32le", "s32le"),
         (true, false) => ("pcm_s32be", "s32be"),
@@ -202,19 +231,27 @@ fn decoder(input: &MediaInput, output: &OutputFormat, start: f64) -> Command {
         (false, false) => ("pcm_s16be", "s16be"),
     };
     let mut command = crate::platform::command("ffmpeg");
-    command.env_remove("EMBY_TOKEN").args([
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-    ]);
+    command
+        .env_remove("EMBY_TOKEN")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if start > 0.0 {
         command.args(["-ss", &format!("{start:.6}")]);
     }
     input.add_input(&mut command);
     command.args(["-map", "0:a:0"]);
+    #[cfg(feature = "desktop")]
+    let mut filters = std::env::var("RUMBY_EFFECTS")
+        .ok()
+        .and_then(|s| serde_json::from_str::<Effects>(&s).ok())
+        .unwrap_or_default()
+        .filters(output.rate.min(_source_rate));
+    #[cfg(not(feature = "desktop"))]
+    let mut filters = Vec::new();
     if let Some(resampler) = output.resampler {
-        command.arg("-af").arg(resampler.filter(output.rate));
+        filters.push(resampler.filter(output.rate));
+    }
+    if !filters.is_empty() {
+        command.arg("-af").arg(filters.join(","));
     }
     command
         .args(["-c:a", codec, "-f", muxer, "pipe:1"])
@@ -223,7 +260,7 @@ fn decoder(input: &MediaInput, output: &OutputFormat, start: f64) -> Command {
     command
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn pipewire_stream(rate: u32, channels: u8, pcm: &str, target: Option<&str>) -> Command {
     let mut command = Command::new("pw-play");
     command.env("LC_ALL", "C").env_remove("EMBY_TOKEN").args([
@@ -242,7 +279,7 @@ fn pipewire_stream(rate: u32, channels: u8, pcm: &str, target: Option<&str>) -> 
     command
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn fix_stream_rate(command: &mut Command, properties: &mut String, rate: u32) {
     // PipeWire applies these inherited overrides after the stream properties.
     command
@@ -251,7 +288,7 @@ fn fix_stream_rate(command: &mut Command, properties: &mut String, rate: u32) {
     properties.push_str(&format!(" node.force-rate = {rate}"));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn pipewire(source: &AudioFormat, output: &OutputFormat, options: &Options) -> Command {
     let pcm = if output.wide_pcm { "s32" } else { "s16" };
     let mut command = pipewire_stream(output.rate, source.channels, pcm, options.target.as_deref());
@@ -272,7 +309,7 @@ fn pipewire(source: &AudioFormat, output: &OutputFormat, options: &Options) -> C
     command
 }
 
-#[cfg(all(feature = "desktop", not(windows)))]
+#[cfg(all(feature = "desktop", not(any(windows, target_os = "macos"))))]
 pub(crate) fn keep_output_open(rate: u32, target: Option<&str>) -> Result<Process> {
     let mut command = pipewire_stream(rate, 2, "s32", target);
     let mut properties = String::from(
@@ -301,13 +338,13 @@ pub(crate) fn keep_output_open(rate: u32, target: Option<&str>) -> Result<Proces
     Ok(clock)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 struct PcmRead<R> {
     decoded: R,
     read_activity: Arc<AtomicUsize>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl<R: Read> Read for PcmRead<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.read_activity.fetch_add(1, Ordering::Relaxed);
@@ -317,20 +354,14 @@ impl<R: Read> Read for PcmRead<R> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn play(
     input: &MediaInput,
     source: &AudioFormat,
     output: OutputFormat,
     options: &Options,
 ) -> Result<()> {
-    let mut decoder = Process::start(&mut decoder(input, &output, options.start))?;
-    let buffered = buffer::BufferedPcm::new(
-        decoder.0.stdout.take().unwrap(),
-        output.rate,
-        source.channels,
-        output.bits() / 8,
-    )?;
+    let buffered = sequence::Sequence::open(input, source, &output, options)?;
     let mut player = Process::start(
         pipewire(source, &output, options)
             .stdin(Stdio::piped())
@@ -351,9 +382,7 @@ pub fn play(
         .spawn(move || {
             if metering {
                 let mut sink =
-                    meter::MeteredSink::new(sink, rate, channels, sample_bytes, |[left, right]| {
-                        println!("@levels {left:.2} {right:.2}");
-                    });
+                    meter::MeteredSink::new(sink, rate, channels, sample_bytes, meter::levels);
                 io::copy(&mut decoded, &mut sink)
             } else {
                 io::copy(&mut decoded, &mut sink)
@@ -365,16 +394,10 @@ pub fn play(
         options,
         input.is_remote().then_some(read_activity.as_ref()),
     )?;
-    decoder.wait("du décodage audio")?;
-    let bytes = transfer
+    transfer
         .join()
         .map_err(|_| "Le transfert audio vers PipeWire a été interrompu.")??;
-    let bytes_per_second =
-        f64::from(output.rate) * f64::from(source.channels) * f64::from(output.bits() / 8);
-    check_decoded_duration(
-        bytes as f64 / bytes_per_second,
-        source.duration - options.start,
-    )
+    Ok(())
 }
 
 fn check_decoded_duration(decoded: f64, remaining: f64) -> Result<()> {
@@ -391,7 +414,7 @@ fn check_decoded_duration(decoded: f64, remaining: f64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn wait_pipewire(
     player: &mut Process,
     requested_rate: u32,
@@ -501,7 +524,7 @@ mod tests {
         assert_eq!(OutputFormat::new(&mp3, None).bits(), 32);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn fixed_output_ignores_an_inherited_pipewire_rate_override() {
         let options = Options::parse(
@@ -548,7 +571,7 @@ mod tests {
         assert!(!output.resamples());
         assert_eq!(output.bits(), 32);
         assert!(
-            !decoder(&input, &output, 0.0)
+            !decoder(&input, &output, 0.0, source.rate)
                 .get_args()
                 .any(|arg| arg == "-af")
         );

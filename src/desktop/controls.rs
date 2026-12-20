@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use eframe::egui::{self, Button, Color32, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, pos2};
 
 use super::appearance::palette;
@@ -11,6 +12,14 @@ pub enum Icon {
     Next,
     Shuffle,
     Repeat(bool),
+    Fullscreen(bool),
+    Playlist,
+    Restore,
+    Mini,
+    Ambience,
+    Help,
+    About,
+    Close,
 }
 
 pub enum IconButtonStyle {
@@ -97,7 +106,8 @@ pub fn seek_slider(
         })
         .inner
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::slider(enabled, *position, "Position de lecture"));
+    response
+        .widget_info(|| egui::WidgetInfo::slider(enabled, *position, tr("Position de lecture")));
 
     let rect = response.rect;
     // egui insets the slider's value range by the horizontal half-width of its handle.
@@ -187,6 +197,77 @@ fn draw(ui: &Ui, icon: Icon, center: Pos2, color: Color32) {
         paint.line_segment([point(from.0, from.1), point(to.0, to.1)], stroke);
     };
     match icon {
+        Icon::Playlist => {
+            for y in [-7., -1., 5.] {
+                line((-10., y), (-1., y));
+            }
+            line((6., -7.), (6., 5.));
+            line((6., -7.), (10., -5.));
+            paint.circle_filled(point(3.5, 5.), 3.4, color);
+        }
+        Icon::Restore => {
+            paint.rect_stroke(
+                Rect::from_center_size(center, egui::vec2(20., 16.)),
+                3.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            line((-9., -3.), (9., -3.));
+            line((-3., -3.), (-3., 7.));
+        }
+        Icon::Mini => {
+            paint.rect_stroke(
+                Rect::from_center_size(center, egui::vec2(20., 16.)),
+                3.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            paint.rect_filled(
+                Rect::from_center_size(point(3., 2.), egui::vec2(8., 6.)),
+                1.,
+                color,
+            );
+        }
+        Icon::Ambience => {
+            // Three coloured lights inside a lens.
+            paint.circle_stroke(center, 10.5, stroke);
+            for (x, y, tint) in [
+                (0., -4., Color32::from_rgb(255, 164, 64)),
+                (-3.8, 2.8, Color32::from_rgb(80, 207, 255)),
+                (3.8, 2.8, Color32::from_rgb(236, 107, 218)),
+            ] {
+                paint.circle_filled(point(x, y), 3., tint);
+            }
+        }
+        Icon::Help | Icon::About => {
+            paint.circle_stroke(center, 9.5, stroke);
+            paint.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                if matches!(icon, Icon::Help) { "?" } else { "i" },
+                egui::FontId::proportional(16.0),
+                color,
+            );
+        }
+        Icon::Close => {
+            line((-6.0, -6.0), (6.0, 6.0));
+            line((-6.0, 6.0), (6.0, -6.0));
+        }
+        Icon::Fullscreen(fullscreen) => {
+            let (corner, end) = if fullscreen { (3.0, 8.0) } else { (8.0, 3.0) };
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    paint.add(Shape::line(
+                        vec![
+                            point(x * end, y * corner),
+                            point(x * corner, y * corner),
+                            point(x * corner, y * end),
+                        ],
+                        stroke,
+                    ));
+                }
+            }
+        }
         Icon::Play => triangle(1.0, 0.0),
         Icon::Previous | Icon::Next => {
             let dir = if matches!(icon, Icon::Previous) {

@@ -1,3 +1,4 @@
+use crate::desktop::i18n::tr;
 use eframe::egui::{
     self, ColorImage, Context, Frame, Rect, TextureHandle, TextureOptions, Ui, Vec2,
 };
@@ -60,7 +61,8 @@ impl Desktop {
             && let (Some(window), Some(image)) = (&mut self.artwork_window, image)
             && image.size.into_iter().max() > window.image.size().into_iter().max()
         {
-            window.image = ctx.load_texture("Illustration en grand", image, TextureOptions::LINEAR);
+            window.image =
+                ctx.load_texture(tr("Illustration en grand"), image, TextureOptions::LINEAR);
         }
     }
 

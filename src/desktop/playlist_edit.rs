@@ -1,3 +1,4 @@
+use crate::desktop::i18n::{msg, tr};
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
@@ -57,15 +58,16 @@ fn audio_tracks(items: Vec<&Item>) -> Vec<Track> {
 }
 
 fn catalog_required(catalog: Option<&Catalog>) -> Result<&Catalog> {
-    catalog.ok_or_else(|| "Attends la fin du chargement du catalogue Emby.".into())
+    catalog.ok_or_else(|| tr("Attends la fin du chargement du catalogue Emby.").into())
 }
 
 pub(super) fn playlist_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
-        return Err(
-            "Le nom de la playlist doit contenir entre 1 et 200 caractères imprimables.".into(),
-        );
+        return Err(tr(
+            "Le nom de la playlist doit contenir entre 1 et 200 caractères imprimables.",
+        )
+        .into());
     }
     Ok(name)
 }
@@ -153,12 +155,14 @@ impl Edit {
             let id = response["Id"]
                 .as_str()
                 .filter(|id| valid_item_id(id))
-                .ok_or("Emby n’a pas renvoyé l’identifiant de la playlist créée.")?;
+                .ok_or(tr(
+                    "Emby n’a pas renvoyé l’identifiant de la playlist créée.",
+                ))?;
             for batch in batches {
                 if let Err(error) =
                     server.playlist_write("POST", Some(id), &[("Ids", &batch.join(","))])
                 {
-                    return Err(format!("Playlist créée sur Emby, mais l’ajout des titres s’est interrompu · {error}").into());
+                    return Err(msg!("Playlist créée sur Emby, mais l’ajout des titres s’est interrompu · {error}", [error]).into());
                 }
             }
             return Ok(id.into());
@@ -170,7 +174,7 @@ impl Edit {
             Self::Remove { entries, .. } => {
                 editable(server, id)?;
                 if entries.iter().any(|entry| !valid_item_id(entry)) {
-                    return Err("Identifiant d’entrée de playlist invalide.".into());
+                    return Err(tr("Identifiant d’entrée de playlist invalide.").into());
                 }
                 for batch in entries.chunks(50) {
                     server.playlist_write("DELETE", Some(id), &[("EntryIds", &batch.join(","))])?;
@@ -208,7 +212,7 @@ impl Edit {
                 let position = entries
                     .iter()
                     .position(|item| item.playlist_item_id.as_ref() == Some(entry))
-                    .ok_or("Cette entrée a disparu de la playlist.")?;
+                    .ok_or(tr("Cette entrée a disparu de la playlist."))?;
                 if let Some(target) = position
                     .checked_add_signed(*direction as isize)
                     .filter(|target| *target < entries.len())
@@ -224,7 +228,7 @@ impl Edit {
 
 fn editable(server: &Server, id: &str) -> Result<()> {
     if !server.playlist_item(id)?.is_editable_playlist() {
-        return Err("Cette playlist n’est pas modifiable.".into());
+        return Err(tr("Cette playlist n’est pas modifiable.").into());
     }
     Ok(())
 }
@@ -232,6 +236,14 @@ fn editable(server: &Server, id: &str) -> Result<()> {
 impl Desktop {
     pub(super) fn apply_media_action(&mut self, media: Media, action: Action, ctx: &Context) {
         let live_entries = match &media {
+            Media::Playlist(id) if super::listening::personal(id) => {
+                self.personal_query(id).map(|q| {
+                    q.items(self.library_catalog().map(|c| c.as_ref()))
+                        .iter()
+                        .map(Track::from)
+                        .collect()
+                })
+            }
             Media::Playlist(id) if self.playlist_edits.contains_key(id) => self
                 .playlist
                 .as_ref()
@@ -241,10 +253,13 @@ impl Desktop {
                 .map(|_| audio_tracks(self.listing(Slot::PlaylistTracks).items.iter().collect())),
             _ => None,
         };
-        let tracks = match live_entries.map_or_else(|| media.tracks(self.catalog.as_deref()), Ok) {
+        let tracks = match live_entries.map_or_else(
+            || media.tracks(self.library_catalog().map(|c| c.as_ref())),
+            Ok,
+        ) {
             Ok(tracks) if !tracks.is_empty() => tracks,
             Ok(_) => {
-                self.error = Some("Aucun titre audio dans cette sélection.".into());
+                self.error = Some(tr("Aucun titre audio dans cette sélection.").into());
                 return;
             }
             Err(error) => {
@@ -258,7 +273,7 @@ impl Desktop {
                 matches!(&track.source, TrackSource::Emby(id)
                     if ids.as_ref().is_none_or(|ids| !ids.contains(id.as_str())))
             }) {
-                self.error = Some("Un titre est absent des dossiers synchronisés.".into());
+                self.error = Some(tr("Un titre est absent des dossiers synchronisés.").into());
                 return;
             }
         }
@@ -266,11 +281,37 @@ impl Desktop {
             self.queue.extend(tracks);
             return;
         }
+        if let Action::Playlist(id) = &action
+            && super::listening::personal(id)
+        {
+            if id == super::listening::FAVORITES {
+                self.add_favorites(tracks)
+            }
+            return;
+        }
+        if let Action::Playlist(id) = &action
+            && let Some(name) = id.strip_prefix("mix:")
+        {
+            if let Err(e) =
+                self.sources
+                    .add_to_mix(name.into(), tracks, self.emby_account.as_deref())
+            {
+                self.error = Some(e.to_string());
+            }
+            return;
+        }
+        if tracks
+            .iter()
+            .any(|t| !matches!(t.source, TrackSource::Emby(_)))
+        {
+            self.error = Some(tr("Utilise une playlist locale pour cette sélection.").into());
+            return;
+        }
         let tracks: Vec<_> = tracks
             .into_iter()
             .filter_map(|track| match track.source {
                 TrackSource::Emby(id) => Some(id),
-                TrackSource::File(_) => None,
+                TrackSource::File(_) | TrackSource::Remote(..) => None,
             })
             .collect();
         match action {
@@ -296,7 +337,7 @@ impl Desktop {
             return;
         }
         let Some(server) = self.server.clone() else {
-            self.error = Some("Connecte Emby pour modifier une playlist.".into());
+            self.error = Some(tr("Connecte Emby pour modifier une playlist.").into());
             return;
         };
         self.playlist_busy = true;
@@ -355,11 +396,11 @@ impl Desktop {
         self.playlist_changed(affected, ctx);
         self.playlist_feedback = Some(completed.result.map(|_| {
             if was_deleted {
-                "Playlist supprimée.".into()
+                tr("Playlist supprimée.").into()
             } else if was_created {
-                "Playlist créée.".into()
+                tr("Playlist créée.").into()
             } else {
-                "Playlist mise à jour.".into()
+                tr("Playlist mise à jour.").into()
             }
         }));
     }
