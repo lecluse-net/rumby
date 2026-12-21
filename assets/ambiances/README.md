@@ -2,7 +2,13 @@
 
 La cathédrale est issue de l’image originale `assets/cathedral.png`. Les 14 autres images ont été générées avec l’outil intégré imagegen. Les JPEG sans suffixe conservent les dimensions de génération de 1 672 × 941 pixels. Les versions `-4k.jpg` ont été reconstruites avec Real-ESRGAN x2plus à partir des PNG originaux, puis ajustées de 3 344 × 1 882 à 3 840 × 2 160 avec Lanczos. Les essais de génération directe avec `image_generate` ont produit des images plus petites et ne sont pas inclus.
 
-Le fichier `genres.txt` associe chaque univers à ses libellés, séparés par des barres verticales. Les espaces, tirets, accents latins courants et différences de casse sont neutralisés pour la recherche. Les changements prennent effet à la compilation.
+## Catalogues hors ligne
+
+Le fichier `genres.txt` couvre les 2 232 genres de la table `genre` de l’export public MusicBrainz du 16 décembre 2026 (`20261216-002810`, données principales sous CC0), complétés par des synonymes, traductions et mots-clés. Les associations aux ambiances sont des choix de Rumby. Les genres proches peuvent partager une scène, par exemple la makina et la techno. Les libellés génériques comme « Instrumental » et « Vocal » ont aussi une ambiance par défaut, respectivement Ambient et Soul.
+
+Le fichier `artists.txt` regroupe une sélection éditoriale de noms d’artistes et de variantes. Chaque nom a une seule ambiance indicative. L’identification utilise le crédit complet avant de chercher le premier artiste d’une collaboration. Le genre reconnu du morceau reste prioritaire. Les homonymes peuvent donc partager une ambiance lorsque le fichier ne précise aucun genre.
+
+Chaque ligne suit le format `Identifiant:nom|autre nom`. Un identifiant de thème peut occuper plusieurs lignes. Les espaces, tirets, accents latins courants et différences de casse sont neutralisés pour la recherche. Les clés doivent être uniques dans chaque fichier après normalisation. Les deux fichiers sont intégrés à la compilation, sans dépendance au répertoire d’export. Le test `every_catalog_entry_resolves_to_its_declared_theme` vérifie le classement et les effectifs des deux listes.
 
 ## Prompts de génération
 

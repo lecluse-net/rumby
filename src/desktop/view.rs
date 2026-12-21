@@ -2291,7 +2291,13 @@ impl Desktop {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.settings_page == SettingsPage::Karaoke {
-                            self.draft_karaoke.panel(ui, &self.karaoke.music.genre);
+                            self.draft_karaoke.panel(
+                                ui,
+                                &self.karaoke.music.genre,
+                                self.current
+                                    .as_ref()
+                                    .map_or("", |track| track.artist.as_str()),
+                            );
                         } else if self.settings_page == SettingsPage::Appearance {
                             if let Some(theme) =
                                 appearance::gallery(ui, self.draft_theme, &self.system_palettes)

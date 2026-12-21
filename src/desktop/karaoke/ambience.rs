@@ -78,9 +78,14 @@ fn normalize(input: &str) -> String {
 }
 
 // The same lookup handles "post-rock", "post rock" and "postrock".
-static INDEX: LazyLock<HashMap<String, Theme>> = LazyLock::new(|| {
+const GENRES: &str = include_str!("../../../assets/ambiances/genres.txt");
+const ARTISTS: &str = include_str!("../../../assets/ambiances/artists.txt");
+static INDEX: LazyLock<HashMap<String, Theme>> = LazyLock::new(|| index(GENRES));
+static ARTIST_INDEX: LazyLock<HashMap<String, Theme>> = LazyLock::new(|| index(ARTISTS));
+
+fn index(catalog: &str) -> HashMap<String, Theme> {
     let mut index = HashMap::new();
-    for row in include_str!("../../../assets/ambiances/genres.txt").lines() {
+    for row in catalog.lines() {
         let (id, names) = row.split_once(':').unwrap();
         let theme = Theme::ALL
             .iter()
@@ -90,13 +95,13 @@ static INDEX: LazyLock<HashMap<String, Theme>> = LazyLock::new(|| {
         for name in names.split('|') {
             let key = normalize(name).replace(' ', "");
             assert!(
-                index.insert(key, theme).is_none(),
-                "duplicate genre: {name}"
+                !key.is_empty() && index.insert(key, theme).is_none(),
+                "empty or duplicate keyword: {name}"
             );
         }
     }
     index
-});
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Match {
@@ -161,6 +166,39 @@ pub fn classify(genre: &str) -> Match {
     }
 }
 
+// A full credit wins over splitting collaborators (AC/DC, Earth, Wind & Fire).
+// Never match a short artist name inside an unrelated name.
+fn detect<'a>(genre: &'a str, artist: &'a str) -> (Match, &'a str) {
+    let by_genre = classify(genre);
+    if by_genre.main.is_some() || artist.trim().is_empty() {
+        return (by_genre, genre);
+    }
+    let lookup = |name: &str| ARTIST_INDEX.get(&normalize(name).replace(' ', "")).copied();
+    let main = lookup(artist).or_else(|| {
+        let lower = artist.to_lowercase();
+        let first = lower.split([',', ';', '|']).next()?;
+        let end = [
+            " feat.",
+            " feat ",
+            " ft.",
+            " ft ",
+            " featuring ",
+            " & ",
+            " x ",
+        ]
+        .iter()
+        .filter_map(|separator| first.find(separator))
+        .min()
+        .unwrap_or(first.len());
+        lookup(&first[..end])
+    });
+    if main.is_some() {
+        (Match { main, accent: None }, artist)
+    } else {
+        (by_genre, genre)
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Mode {
     #[default]
@@ -194,14 +232,16 @@ impl Default for Settings {
 #[derive(Default, Clone)]
 pub struct Selection {
     genre: String,
+    artist: String,
     detected: Match,
     random: Option<(u64, Theme)>,
 }
 impl Selection {
-    pub fn select(&mut self, genre: &str, version: u64, mode: Mode) -> Match {
-        if genre != self.genre {
+    pub fn select(&mut self, genre: &str, artist: &str, version: u64, mode: Mode) -> Match {
+        if genre != self.genre || artist != self.artist {
             genre.clone_into(&mut self.genre);
-            self.detected = classify(genre);
+            artist.clone_into(&mut self.artist);
+            self.detected = detect(genre, artist).0;
         }
         let main = match mode {
             Mode::Auto | Mode::Procedural => return self.detected,
@@ -234,7 +274,7 @@ impl Settings {
         lights
     }
 
-    pub fn panel(&mut self, ui: &mut Ui, genre: &str) {
+    pub fn panel(&mut self, ui: &mut Ui, genre: &str, artist: &str) {
         settings_layout(ui, |ui| {
             ui.checkbox(
                 &mut self.detached,
@@ -242,25 +282,25 @@ impl Settings {
             );
             ui.add_space(10.);
             settings_card(ui, tr("Ambiance du karaoké"), |ui| {
-                self.theme_controls(ui, genre)
+                self.theme_controls(ui, genre, artist)
             });
             ui.add_space(10.);
             settings_card(ui, tr("Effets visuels"), |ui| self.effect_controls(ui));
             ui.add_space(10.);
             settings_card(ui, tr("Aperçu"), |ui| {
-                ui.vertical_centered(|ui| preview(ui, *self, genre));
+                ui.vertical_centered(|ui| preview(ui, *self, genre, artist));
             });
         });
     }
 
-    fn theme_controls(&mut self, ui: &mut Ui, genre: &str) {
-        let detected = classify(genre).main;
+    fn theme_controls(&mut self, ui: &mut Ui, genre: &str, artist: &str) {
+        let (detected, label) = detect(genre, artist);
         let last_fixed = ui.id().with("last-fixed-ambience");
         let fixed = match self.mode {
             Mode::Fixed(theme) => theme,
             _ => ui
                 .data(|d| d.get_temp::<Theme>(last_fixed))
-                .or(detected)
+                .or(detected.main)
                 .unwrap_or(Theme::Rock),
         };
         ui.horizontal_wrapped(|ui| {
@@ -302,11 +342,11 @@ impl Settings {
                 } else {
                     tr("Sans image de fond")
                 };
-                let theme = detected.map_or(tr("Selon le rythme"), Theme::label);
-                if genre.is_empty() {
+                let theme = detected.main.map_or(tr("Selon le rythme"), Theme::label);
+                if label.is_empty() {
                     format!("{mode} · {theme}")
                 } else {
-                    format!("{mode} · {genre} → {theme}")
+                    format!("{mode} · {label} → {theme}")
                 }
             }
         };
@@ -332,7 +372,7 @@ impl Settings {
     }
 }
 
-fn preview(ui: &mut Ui, settings: Settings, genre: &str) {
+fn preview(ui: &mut Ui, settings: Settings, genre: &str, artist: &str) {
     use super::{
         MusicTags, Stage,
         visuals::{Style, paint_stage},
@@ -348,7 +388,7 @@ fn preview(ui: &mut Ui, settings: Settings, genre: &str) {
         .ctx()
         .data(|d| d.get_temp::<(Selection, Stage)>(id))
         .unwrap_or_default();
-    let choice = selection.select(genre, 0, settings.mode);
+    let choice = selection.select(genre, artist, 0, settings.mode);
     let time = ui.input(|i| i.time);
     stage.lights = settings.lights(Lights {
         drive: 0.6,
@@ -374,6 +414,48 @@ fn preview(ui: &mut Ui, settings: Settings, genre: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_catalog_entry_resolves_to_its_declared_theme() {
+        for (catalog, expected) in [(GENRES, 2877), (ARTISTS, 1222)] {
+            let mut count = 0;
+            for row in catalog.lines() {
+                let (id, names) = row.split_once(':').unwrap();
+                for name in names.split('|') {
+                    let matched = if catalog == GENRES {
+                        classify(name)
+                    } else {
+                        detect("", name).0
+                    };
+                    assert_eq!(format!("{:?}", matched.main.unwrap()), id, "{name}");
+                    count += 1;
+                }
+            }
+            assert_eq!(count, expected);
+        }
+    }
+
+    #[test]
+    fn artist_is_a_fallback_and_changes_invalidate_the_selection() {
+        use Theme::*;
+        let mut s = Selection::default();
+        for (genre, artist, expected) in [
+            ("", "RAMMSTEIN", Some(Metal)),
+            ("", "Hans Zimmer", Some(Cinema)),
+            ("unknown", "Édith Piaf", Some(Chanson)),
+            ("", "AC/DC", Some(Rock)),
+            ("", "Earth, Wind & Fire", Some(Funk)),
+            ("", "Daft Punk feat. Pharrell Williams", Some(Electro)),
+            ("", "Queen Tribute Band", None),
+            ("Soundtrack", "Metallica", Some(Cinema)),
+            ("Makina", "Hans Zimmer", Some(Techno)),
+            ("", "", None),
+        ] {
+            assert_eq!(s.select(genre, artist, 1, Mode::Auto).main, expected);
+        }
+        assert_eq!(detect("Other", "Rammstein").1, "Rammstein");
+        assert_eq!(s.select("", "Queen", 1, Mode::Fixed(Jazz)).main, Some(Jazz));
+    }
+
     #[test]
     fn genres_and_compounds() {
         use Theme::*;
@@ -428,7 +510,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| settings.panel(ui, "pop"))
+            ctx.run_ui(input, |ui| settings.panel(ui, "pop", ""))
                 .shapes
                 .into_iter()
                 .filter_map(|s| {
@@ -497,7 +579,7 @@ mod tests {
         };
         let output = ctx.run_ui(input, |ui| {
             let width = ui.available_width();
-            settings.panel(ui, "synthwave");
+            settings.panel(ui, "synthwave", "");
             assert!(ui.min_rect().width() <= width + 1.);
         });
         let headings: Vec<_> = output
@@ -526,15 +608,15 @@ mod tests {
     #[test]
     fn mode_and_tags_can_change_during_playback() {
         let mut s = Selection::default();
-        let r = s.select("rock", 1, Mode::Random);
-        assert_eq!(s.select("jazz", 1, Mode::Random), r);
-        assert_eq!(s.select("jazz", 1, Mode::Auto).main, Some(Theme::Jazz));
+        let r = s.select("rock", "", 1, Mode::Random);
+        assert_eq!(s.select("jazz", "", 1, Mode::Random), r);
+        assert_eq!(s.select("jazz", "", 1, Mode::Auto).main, Some(Theme::Jazz));
         assert_eq!(
-            s.select("jazz", 1, Mode::Fixed(Theme::Folk)).main,
+            s.select("jazz", "", 1, Mode::Fixed(Theme::Folk)).main,
             Some(Theme::Folk)
         );
         assert_eq!(
-            s.select("techno", 1, Mode::Procedural).main,
+            s.select("techno", "", 1, Mode::Procedural).main,
             Some(Theme::Techno)
         );
     }

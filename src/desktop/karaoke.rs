@@ -195,6 +195,9 @@ impl Desktop {
         let lights = settings.lights(self.playback.meters.lights);
         let selection = self.karaoke.selection.select(
             &self.karaoke.music.genre,
+            self.current
+                .as_ref()
+                .map_or("", |track| track.artist.as_str()),
             self.detail_version,
             settings.mode,
         );
@@ -697,7 +700,7 @@ mod tests {
             };
             let mut karaoke = Karaoke::default();
             karaoke.open();
-            let original = karaoke.selection.select("jazz", 1, mode);
+            let original = karaoke.selection.select("jazz", "", 1, mode);
             karaoke.handle(&ctx, Action::Ambience(Some(Theme::Rock)), false);
             let active = karaoke.effective_settings(saved);
             assert_eq!(
@@ -708,12 +711,12 @@ mod tests {
                 }
             );
             assert_eq!(
-                karaoke.selection.select("jazz", 1, active.mode).main,
+                karaoke.selection.select("jazz", "", 1, active.mode).main,
                 Some(Theme::Rock)
             );
             karaoke.handle(&ctx, Action::Ambience(None), false);
             assert_eq!(karaoke.effective_settings(saved), saved);
-            assert_eq!(karaoke.selection.select("jazz", 1, mode), original);
+            assert_eq!(karaoke.selection.select("jazz", "", 1, mode), original);
             karaoke.handle(&ctx, Action::Ambience(Some(Theme::Pop)), false);
             karaoke.handle(&ctx, Action::Fullscreen, false);
             assert_eq!(

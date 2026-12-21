@@ -1,0 +1,112 @@
+Metal:Accept|Airbourne|Alice Cooper|Alice in Chains|Amon Amarth|Anthrax|Apocalyptica|Arch Enemy|Architects|Avenged Sevenfold|Babymetal|Black Sabbath
+Metal:Blind Guardian|Bring Me the Horizon|Cannibal Corpse|Children of Bodom|Cradle of Filth|Death|Deftones|Dimmu Borgir|Dio|Disturbed|DragonForce|Dream Theater
+Metal:Epica|Evanescence|Five Finger Death Punch|Ghost|Gojira|Helloween|In Flames|Iron Maiden|Jinjer|Judas Priest|Kamelot|Korn
+Metal:Kreator|Lamb of God|Limp Bizkit|Lindemann|Linkin Park|Manowar|Marilyn Manson|Mass Hysteria|Mastodon|Megadeth|Meshuggah|Metallica
+Metal:Motörhead|Nightwish|Opeth|Ozzy Osbourne|Pantera|Parkway Drive|Powerwolf|Rammstein|Sabaton|Scorpions|Sepultura|Slayer
+Metal:Sleep Token|Slipknot|Spiritbox|Symphony X|System of a Down|Till Lindemann|Tool|Trivium|Trust|Ultra Vomit|Volbeat|Within Temptation
+Rock:AC/DC|Aerosmith|Alanis Morissette|Arctic Monkeys|Avril Lavigne|Beatles|Blink-182|Blur|Bob Seger|Bon Jovi|Bruce Springsteen|Chuck Berry
+Rock:Coldplay|Creedence Clearwater Revival|David Bowie|Deep Purple|Def Leppard|Dire Straits|Eagles|Elvis Presley|Europe|Fall Out Boy|Fleetwood Mac|Foo Fighters
+Rock:Frank Zappa|Franz Ferdinand|Genesis|George Harrison|Green Day|Guns N’ Roses|Iggy Pop|Imagine Dragons|Indochine|Jean-Louis Aubert|Jimi Hendrix|John Lennon
+Rock:King Crimson|Kings of Leon|Kiss|Led Zeppelin|Lenny Kravitz|Little Richard|Lou Reed|Louise Attaque|Lynyrd Skynyrd|Måneskin|Mark Knopfler|Matmatah
+Rock:Mötley Crüe|Muse|My Chemical Romance|Neil Young|Nickelback|Nirvana|Noir Désir|Oasis|Panic! At The Disco|Paramore|Paul McCartney|Pearl Jam
+Rock:Peter Gabriel|Phil Collins|Pink Floyd|Pixies|Placebo|Queen|Radiohead|Rage Against the Machine|Ramones|Red Hot Chili Peppers|Rolling Stones|Rush
+Rock:Sex Pistols|Shaka Ponk|Simple Minds|Soundgarden|Stevie Nicks|Sting|Sum 41|Supertramp|Téléphone|The Animals|The Beach Boys|The Beatles
+Rock:The Black Keys|The Clash|The Cranberries|The Cure|The Doors|The Eagles|The Jimi Hendrix Experience|The Killers|The Kinks|The Libertines|The Offspring|The Pixies
+Rock:The Police|The Pretenders|The Rolling Stones|The Scorpions|The Smashing Pumpkins|The Smiths|The Strokes|The Velvet Underground|The Verve|The White Stripes|The Who|Toto
+Rock:Twenty One Pilots|U2|Van Halen|Yes|ZZ Top
+Chanson:Adamo|Alain Bashung|Alain Souchon|Amir|Angèle|Barbara|Bénabar|Bourvil|Calogero|Céline Dion|Charles Aznavour|Charles Trenet
+Chanson:Christophe|Christophe Maé|Christophe Willem|Clara Luciani|Claude François|Claude Nougaro|Dalida|Daniel Balavoine|Daniel Guichard|Eddy Mitchell|Édith Piaf|Etienne Daho
+Chanson:Fernandel|Florent Pagny|France Gall|Francis Cabrel|Françoise Hardy|Gaël Faye|Garou|Georges Brassens|Georges Moustaki|Gilbert Bécaud|Grand Corps Malade|Hélène Ségara
+Chanson:Henri Salvador|Hugues Aufray|Jacques Brel|Jacques Dutronc|Jacques Higelin|Jane Birkin|Jean Ferrat|Jean-Jacques Goldman|Jean-Louis Murat|Joe Dassin|Johnny Hallyday|Julien Clerc
+Chanson:Julien Doré|Juliette Gréco|Kendji Girac|Lara Fabian|Laurent Voulzy|Léo Ferré|Les Cowboys Fringants|Les Enfoirés|Les Frangines|Les Rita Mitsouko|Louane|Marc Lavoine
+Chanson:Matthieu Chedid|Maurane|Maxime Le Forestier|Michel Berger|Michel Delpech|Michel Fugain|Michel Polnareff|Michel Sardou|Mylène Farmer|Nolwenn Leroy|Pascal Obispo|Patricia Kaas
+Chanson:Patrick Bruel|Patrick Fiori|Pierre Garnier|Pierre Perret|Raphaël|Renaud|Salvatore Adamo|Serge Gainsbourg|Serge Lama|Serge Reggiani|Slimane|Stromae
+Chanson:Sylvie Vartan|Vanessa Paradis|Véronique Sanson|Véronique Sanson et Michel Berger|Vianney|William Sheller|Yves Montand|Zaz|Zazie
+Cinema:A. R. Rahman|Alan Menken|Alan Silvestri|Alan Silvestri & Glen Ballard|Alexandre Desplat|Audiomachine|Austin Wintory|Basil Poledouris|Bear McCreary|Bernard Herrmann|Brian Tyler|Clint Mansell
+Cinema:Danny Elfman|Dario Marianelli|David Arnold|Ennio Morricone|Eric Serra|François de Roubaix|Georges Delerue|Gustavo Santaolalla|Hans Zimmer|Harry Gregson-Williams|Henry Mancini|Hildur Guðnadóttir
+Cinema:Hiroyuki Sawano|Howard Shore|James Horner|James Newton Howard|Jeremy Soule|Jerry Goldsmith|Jesper Kyd|Joe Hisaishi|Jóhann Jóhannsson|John Barry|John Carpenter|John Debney
+Cinema:John Powell|John Williams|Justin Hurwitz|Klaus Badelt|Koji Kondo|Lorne Balfe|Ludwig Göransson|Maurice Jarre|Max Richter|Max Steiner|Michael Giacchino|Michel Legrand
+Cinema:Nicholas Britell|Nino Rota|Nobuo Uematsu|Patrick Doyle|Philippe Sarde|Rachel Portman|Ramin Djawadi|Steve Jablonsky|Thomas Bergersen|Thomas Newman|Trent Reznor and Atticus Ross|Trevor Rabin
+Cinema:Two Steps From Hell|Vangelis|Vladimir Cosma|Yann Tiersen|Yoko Kanno|Yoko Shimomura|久石譲|植松伸夫
+Classical:André Rieu|Andrea Bocelli|Antonín Dvořák|Antonio Vivaldi|Arvo Pärt|Bach|Beethoven|Berliner Philharmoniker|Brahms|Camille Saint-Saëns|Cecilia Bartoli|Chopin
+Classical:Clara Schumann|Claude Debussy|Claudio Abbado|Claudio Monteverdi|Daniel Barenboim|Debussy|Dmitri Shostakovich|Dvořák|Edvard Grieg|Edward Elgar|Erik Satie|Felix Mendelssohn
+Classical:Franz Liszt|Franz Schubert|Frédéric Chopin|Gabriel Fauré|Georg Friedrich Händel|George Frideric Handel|Georges Bizet|Giacomo Puccini|Gioachino Rossini|Giuseppe Verdi|Glenn Gould|Gustav Holst
+Classical:Gustav Mahler|Handel|Haydn|Hector Berlioz|Henry Purcell|Herbert von Karajan|Hilary Hahn|Igor Stravinsky|J. S. Bach|Jean-Philippe Rameau|Jean Sibelius|Johann Pachelbel
+Classical:Johann Sebastian Bach|Johann Strauss II|Johannes Brahms|Joseph Haydn|Lang Lang|Leonard Bernstein|Liszt|London Symphony Orchestra|Luciano Pavarotti|Ludovico Einaudi|Ludwig van Beethoven|Mahler
+Classical:Maria Callas|Martha Argerich|Maurice Ravel|Mozart|Orchestre de Paris|Philip Glass|Piotr Ilitch Tchaïkovski|Plácido Domingo|Puccini|Pyotr Ilyich Tchaikovsky|Ravel|Richard Strauss
+Classical:Richard Wagner|Robert Schumann|Royal Philharmonic Orchestra|Satie|Schubert|Sergei Prokofiev|Sergei Rachmaninoff|Sergueï Rachmaninov|Simon Rattle|Tchaïkovski|Tchaikovsky|Verdi
+Classical:Vivaldi|W. A. Mozart|Wagner|Wiener Philharmoniker|Wolfgang Amadeus Mozart|Yo-Yo Ma|Yuja Wang
+Pop:Adele|Ado|Ariana Grande|Ava Max|Backstreet Boys|Benson Boone|Billie Eilish|Billy Joel|Björk|Blackpink|Britney Spears|Bruno Mars
+Pop:BTS|Chappell Roan|Charlie Puth|Cher|Christina Aguilera|Cyndi Lauper|Demi Lovato|Dua Lipa|Ed Sheeran|Ellie Goulding|Elton John|Enrique Iglesias
+Pop:George Michael|Halsey|Harry Styles|Hikaru Utada|IU|James Blunt|John Legend|Jung Kook|Justin Bieber|Justin Timberlake|Kate Bush|Katy Perry
+Pop:Kesha|Kylie Minogue|Lady Gaga|Lana Del Rey|Lewis Capaldi|Lizzo|Lorde|Madonna|Mariah Carey|Maroon 5|Michael Jackson|Miley Cyrus
+Pop:NewJeans|Olivia Newton-John|Olivia Rodrigo|One Direction|OneRepublic|P!nk|Philippe Katerine|Pink|Rihanna|Robbie Williams|Sabrina Carpenter|Sam Smith
+Pop:Selena Gomez|Shawn Mendes|Sia|Spice Girls|Stray Kids|Take That|Tate McRae|Taylor Swift|Twice|Wham!|Whitney Houston|YOASOBI
+Pop:宇多田ヒカル|방탄소년단
+Electro:Above & Beyond|Air|Alan Walker|Alesso|Aphex Twin|Armin van Buuren|Astral Projection|ATB|Autechre|Avicii|Axwell|Benny Benassi
+Electro:Bob Sinclar|Calvin Harris|Daft Punk|David Guetta|Deadmau5|Disclosure|DJ Snake|Eric Prydz|Faithless|Fatboy Slim|Flume|Fred again..
+Electro:Gesaffelstein|Gigi D’Agostino|Infected Mushroom|Jarre|Jean-Michel Jarre|Justice|Kraftwerk|Kungs|Kygo|Lost Frequencies|M83|Madeon
+Electro:Major Lazer|Marshmello|Martin Garrix|Martin Solveig|ODESZA|Paul Oakenfold|Paul van Dyk|Pendulum|Porter Robinson|Purple Disco Machine|Robert Miles|Robin Schulz
+Electro:Röyksopp|Skrillex|Squarepusher|Steve Aoki|Swedish House Mafia|The Avener|The Chainsmokers|The Chemical Brothers|The Crystal Method|The Future Sound of London|The Glitch Mob|The Prodigy
+Electro:Tiësto|Underworld|Vini Vici|Zedd
+Techno:Adam Beyer|Amelie Lens|Angerfist|Boris Brejcha|Brennan Heart|Carl Cox|Charlotte de Witte|Chimo Bayo|D-Block & S-te-Fan|Dany BPM|DJ Buenri|DJ Dany BPM
+Techno:DJ Gollum|DJ Konik|DJ Pastis|DJ Pildo|DJ Shrapnel|DJ Skudero|Fritz Kalkbrenner|Hardwell|Headhunterz|I Hate Models|Jeff Mills|Klangkuenstler
+Techno:Laurent Garnier|Marlon Hoffstadt|Miss K8|Nico Moreno|Nina Kraviz|Pastis & Buenri|Paul Kalkbrenner|Plastikman|Pont Aeri|Reinier Zonneveld|Richie Hawtin|Ruboy
+Techno:Scooter|Skudero|Sub Zero Project|Sven Väth|The Prophet|Wildstylez|Xavi Metralla
+Synthwave:A-ha|Alphaville|Carpenter Brut|College|Com Truise|Dance With the Dead|Depeche Mode|Duran Duran|Erasure|Eurythmics|FM-84|Gary Numan
+Synthwave:Gunship|Human League|Kavinsky|Lazerhawk|Miami Nights 1984|Mitch Murder|Modern Talking|New Order|OMD|Orchestral Manoeuvres in the Dark|Perturbator|Pet Shop Boys
+Synthwave:Soft Cell|Tangerine Dream|Tears for Fears|The Human League|The Midnight|Timecop1983|Ultravox|VHS Dreams|Visage|Yazoo|Yello
+Disco:2 Unlimited|ABBA|Ace of Base|Alice Deejay|Amanda Lear|Aqua|Baccara|Bad Boys Blue|Baltimora|Bee Gees|Boney M.|Captain Hollywood Project
+Disco:Cascada|Cerrone|Chic|Corona|Culture Beat|DJ Bobo|Donna Summer|Dr. Alban|Eiffel 65|Fancy|Gala|Giorgio Moroder
+Disco:Gloria Gaynor|Haddaway|Ice MC|KC and the Sunshine Band|Kool & The Gang|La Bouche|Lasgo|Masterboy|Maxx|Ottawan|Patrick Hernandez|Real McCoy
+Disco:Rednex|Sabrina|Sandra|Santa Esmeralda|Scatman John|Sister Sledge|Snap!|Sylvester|Technotronic|The Bee Gees|The Trammps|Vengaboys
+Disco:Village People|Whigfield
+Rap:2Pac|50 Cent|A Tribe Called Quest|Beastie Boys|Bigflo & Oli|Black Eyed Peas|Booba|Busta Rhymes|Cardi B|Damso|DMX|Doc Gynéco
+Rap:Doja Cat|Dr. Dre|Drake|Eminem|Flo Rida|Fonky Family|Future|Gazo|Gims|IAM|Ice Cube|J. Cole
+Rap:Jay-Z|Juice WRLD|Jul|Kaaris|Kanye West|Kendrick Lamar|Keny Arkana|Kery James|La Fonky Family|Lacrim|Lil Wayne|Lomepal
+Rap:Mac Miller|Maître Gims|Manau|MC Solaar|Megan Thee Stallion|Missy Elliott|N.W.A|Nas|Nekfeu|Nicki Minaj|Ninho|Niska
+Rap:NTM|Orelsan|Outkast|Oxmo Puccino|Pitbull|PLK|PNL|Post Malone|Public Enemy|Run-DMC|SCH|Sexion d’Assaut
+Rap:Sniper|Snoop Dogg|Soolking|Soprano|Stupeflip|Suprême NTM|The Black Eyed Peas|The Notorious B.I.G.|Travis Scott|Tupac|Tupac Shakur|Tyler, The Creator
+Rap:Vald|Wiz Khalifa|Wu-Tang Clan|XXXTentacion
+Jazz:Art Blakey|Benny Goodman|Bill Evans|Billie Holiday|Bobby McFerrin|Brad Mehldau|Charles Mingus|Charlie Parker|Chet Baker|Chick Corea|Claude Bolling|Count Basie
+Jazz:Dave Brubeck|Dave Brubeck Quartet|Diana Krall|Dizzy Gillespie|Django Reinhardt|Duke Ellington|Ella Fitzgerald|Éric Truffaz|Esperanza Spalding|Frank Sinatra|George Benson|Glenn Miller
+Jazz:Gregory Porter|Herbie Hancock|Ibrahim Maalouf|Jamie Cullum|John Coltrane|Kamasi Washington|Keith Jarrett|Kenny G|Louis Armstrong|Madeleine Peyroux|Melody Gardot|Michael Bublé
+Jazz:Michel Petrucciani|Miles Davis|Nat King Cole|Nina Simone|Norah Jones|Oscar Peterson|Pat Metheny|Sarah Vaughan|Scott Joplin|Sonny Rollins|Stan Getz|Stéphane Grappelli
+Jazz:The Dave Brubeck Quartet|Thelonious Monk|Tony Bennett|Wayne Shorter|Weather Report|Wynton Marsalis
+Blues:Albert King|B.B. King|Bessie Smith|Beth Hart|Bo Diddley|Buddy Guy|Eric Clapton|Etta James|Freddie King|Gary Moore|Howlin’ Wolf|Joe Bonamassa
+Blues:John Lee Hooker|John Mayall|Junior Wells|Keb’ Mo’|Koko Taylor|Lightnin’ Hopkins|Little Walter|Muddy Waters|Otis Rush|Robert Johnson|Rory Gallagher|Seasick Steve
+Blues:Son House|Stevie Ray Vaughan|Stevie Ray Vaughan and Double Trouble|T-Bone Walker|Taj Mahal|The Blues Brothers|Willie Dixon
+Soul:Aaliyah|Al Green|Alicia Keys|Amy Winehouse|Aretha Franklin|Barry White|Ben E. King|Beyoncé|Bill Withers|Chris Brown|D’Angelo|Destiny’s Child
+Soul:Diana Ross|Erykah Badu|Frank Ocean|Joss Stone|Khalid|Lauryn Hill|Lionel Richie|Mahalia Jackson|Marvin Gaye|Mary J. Blige|Ne-Yo|Otis Redding
+Soul:Otis Redding & Carla Thomas|Percy Sledge|R. Kelly|Ray Charles|Sade|Sam & Dave|Sam Cooke|Seal|Smokey Robinson|Solange|Stevie Wonder|SZA
+Soul:The Four Tops|The Jackson 5|The Platters|The Supremes|The Temptations|The Weeknd|Tina Turner|TLC|Usher|Wilson Pickett
+Funk:Average White Band|Bootsy Collins|Bruno Mars & Anderson .Paak|Cameo|Chaka Khan|Commodores|Cory Wong|Earth, Wind & Fire|Funkadelic|George Clinton|George Duke|James Brown
+Funk:Jamiroquai|Mark Ronson|Ohio Players|Parliament|Parliament-Funkadelic|Prince|Prince and the Revolution|Rick James|Silk Sonic|Sly & the Family Stone|The Commodores|The Gap Band
+Funk:The Isley Brothers|The Meters|Tower of Power|Vulfpeck|Zapp
+Reggae:Alpha Blondy|Black Uhuru|Bob Marley|Bob Marley & The Wailers|Bob Marley and the Wailers|Buju Banton|Bunny Wailer|Burning Spear|Damian Marley|Danakil|Dub Inc|Gentleman
+Reggae:Groundation|Inner Circle|Israel Vibration|Jamaica All Stars|Jimmy Cliff|Kassav’|Lee Scratch Perry|Madness|Max Romeo|Peter Tosh|Pierpoljak|Rebelution
+Reggae:Sean Paul|Shabba Ranks|Shaggy|Sizzla|SOJA|Steel Pulse|The Specials|The Wailers|Tiken Jah Fakoly|Toots & The Maytals|Tryo|UB40
+Reggae:Ziggy Marley
+Latin:Anitta|Antônio Carlos Jobim|Astor Piazzolla|Astrud Gilberto|Aventura|Bad Bunny|Buena Vista Social Club|C. Tangana|Caetano Veloso|Café Tacvba|Carlos Gardel|Carlos Santana
+Latin:Celia Cruz|Celia Cruz & Johnny Pacheco|Chico Buarque|Compay Segundo|Daddy Yankee|Don Omar|Elis Regina|Enrique Bunbury|Gilberto Gil|Gipsy Kings|Gloria Estefan|Ibrahim Ferrer
+Latin:J Balvin|João Gilberto|Jorge Ben Jor|Juan Gabriel|Juanes|Julio Iglesias|Karol G|Luis Fonsi|Luis Miguel|Maluma|Maná|Manu Chao
+Latin:Marc Anthony|Ozuna|Paco de Lucía|Peso Pluma|Rauw Alejandro|Ricky Martin|Romeo Santos|Rosalía|Santana|Selena|Sergio Mendes|Shakira
+Latin:Soda Stereo|Tito Puente|Vicente Fernández
+Country:Alan Jackson|Alison Krauss|Billy Ray Cyrus|Blake Shelton|Brad Paisley|Carrie Underwood|Chris Stapleton|Dixie Chicks|Dolly Parton|Emmylou Harris|Faith Hill|Garth Brooks
+Country:George Strait|Glen Campbell|Hank Williams|Jelly Roll|John Denver|Johnny Cash|June Carter Cash|Kacey Musgraves|Kane Brown|Keith Urban|Kenny Chesney|Kenny Rogers
+Country:Kris Kristofferson|Lady A|Lady Antebellum|Loretta Lynn|Luke Bryan|Luke Combs|Merle Haggard|Morgan Wallen|Patsy Cline|Shania Twain|The Chicks|The Highwaymen
+Country:Tim McGraw|Toby Keith|Waylon Jennings|Willie Nelson|Zac Brown Band|Zach Bryan
+Folk:Alan Stivell|Art Garfunkel|Ben Howard|Bob Dylan|Bon Iver|Carlos Núñez|Cat Stevens|Celtic Woman|Clannad|Crosby, Stills, Nash & Young|Damien Rice|Dan Ar Braz
+Folk:Don McLean|Fairport Convention|First Aid Kit|Fleet Foxes|Glenmor|Gordon Lightfoot|Heilung|Hozier|James Taylor|Joan Baez|Joni Mitchell|Leonard Cohen
+Folk:Loreena McKennitt|Mumford & Sons|Nick Drake|Of Monsters and Men|Passenger|Paul Simon|Pete Seeger|Simon & Garfunkel|Sufjan Stevens|Suzanne Vega|The Chieftains|The Corrs
+Folk:The Dubliners|The Lumineers|The Pogues|Tracy Chapman|Tri Yann|Wardruna|Woody Guthrie|Yusuf Islam
+World:Ali Farka Touré|Amadou & Mariam|Amália Rodrigues|Amr Diab|Angélique Kidjo|Anoushka Shankar|Asha Bhosle|Black Coffee|Burna Boy|Cesária Évora|Cheb Khaled|Cheb Mami
+World:Davido|Deep Forest|Fairuz|Faudel|Fela Kuti|Goran Bregović|Idir|Khaled|Ladysmith Black Mambazo|Lata Mangeshkar|Magic System|Manu Dibango
+World:Mariza|Miriam Makeba|Nusrat Fateh Ali Khan|Oum Kalthoum|Rachid Taha|Ravi Shankar|Rema|Salif Keita|Souad Massi|Tarkan|Tems|Tinariwen
+World:Toumani Diabaté|Tyla|Umm Kulthum|Warda|Wizkid|Yannick Noah|Youssou N’Dour|Zakir Hussain
+Ambient:Biosphere|Boards of Canada|Bonobo|Brian Eno|Buddha Bar|Café del Mar|Enigma|Enya|Era|Gheorghe Zamfir|Hiroshi Yoshimura|Jean-Michel Blais
+Ambient:Kitarō|Lofi Girl|Marconi Union|Massive Attack|Mike Oldfield|Moby|Morcheeba|Nils Frahm|Ólafur Arnalds|Portishead|Secret Garden|Sigur Rós
+Ambient:Stars of the Lid|Steve Roach|The Orb|Thievery Corporation|Tricky|Tycho|Yanni|Yiruma|Zero 7
+Darkwave:And One|Bauhaus|Boy Harsher|Christian Death|Clan of Xymox|Cocteau Twins|Combichrist|Dead Can Dance|Diary of Dreams|Einstürzende Neubauten|Fields of the Nephilim|Front 242
+Darkwave:Joy Division|KMFDM|Lacrimosa|Lebanon Hanover|London After Midnight|Ministry|Nine Inch Nails|Nitzer Ebb|Peter Murphy|She Past Away|Siouxsie & The Banshees|Siouxsie and the Banshees
+Darkwave:Sisters of Mercy|Skinny Puppy|The Birthday Massacre|The Mission|The Sisters of Mercy|Type O Negative|VNV Nation|Wolfsheim

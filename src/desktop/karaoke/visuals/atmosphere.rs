@@ -1,3 +1,5 @@
+pub(super) mod metal;
+
 use super::{Stage, Theme, backdrop_gain};
 use eframe::egui::{
     self, Color32, Mesh, Rect, TextureHandle, Ui, Vec2, epaint::Vertex, pos2, vec2,
@@ -155,10 +157,16 @@ pub(super) struct Jets {
     // between attacks. Keep each one until its last parcel fades out.
     bursts: [Burst; SMOKE_SLOWDOWN],
     high: bool,
+    kick_peak: f32,
+    kick: f32,
 }
 
 impl Jets {
     pub(super) fn advance(&mut self, dt: f32, pulse: f32, drive: f32) {
+        // Every kick lifts the flames, even while the smoke valves are closed.
+        // Hold short transients long enough for a smooth rise at display rate.
+        self.kick_peak = pulse.max(self.kick_peak * (-dt / 0.30).exp());
+        self.kick += (self.kick_peak - self.kick) * (1. - (-dt / 0.065).exp());
         for burst in &mut self.bursts {
             burst.age += dt;
         }
@@ -279,21 +287,29 @@ impl Mist {
     fn image(self, rect: Rect, bounds: Rect, theme: Theme, stage: &Stage) -> egui::ColorImage {
         let (floor, limit, opacity) = match theme {
             Theme::Classical => (NAVE_CENTER + 0.15 * NAVE_HEIGHT, 0.51, 0.80),
-            Theme::Metal => (0.744, 0.43, 1.),
+            Theme::Metal => (0.744, 0.50, 1.),
             _ => (0.796, 0.37, 1.),
         };
         let gain = std::array::from_fn::<_, WIDTH, _>(|x| {
             let u = (x as f32 + 0.5) / WIDTH as f32;
             let pan = (rect.left() + rect.width() * u - bounds.center().x) * 2. / bounds.width();
-            opacity
+            let gain = opacity
                 * backdrop_gain(pan, stage.instrumental)
-                * ((limit - (u - 0.5).abs()) * 24.).clamp(0., 1.)
+                * ((limit - (u - 0.5).abs()) * 24.).clamp(0., 1.);
+            // Only the two corner jets emit smoke below the back of the stage.
+            let corner = if theme == Theme::Metal {
+                ((pan.abs() - 0.72) / 0.16).clamp(0., 1.)
+            } else {
+                0.
+            };
+            (gain, corner)
         });
         let mut pixels = Vec::with_capacity(WIDTH * HEIGHT);
         for (y, row) in self.pixels.chunks_exact(WIDTH).enumerate() {
             let clip = ((floor - (y as f32 + 0.5) / HEIGHT as f32) * 40.).clamp(0., 1.);
             for (x, pixel) in row.iter().enumerate() {
-                let [r, g, b, a] = pixel.map(|v| (v * gain[x] * clip).round() as u8);
+                let [r, g, b, a] =
+                    pixel.map(|v| (v * gain[x].0 * clip.max(gain[x].1)).round() as u8);
                 pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
             }
         }
@@ -503,6 +519,12 @@ fn build_mist(theme: Theme, stage: &Stage) -> Mist {
                 .lerp_to_gamma(Color32::from_rgb(90, 95, 116), t * 0.82)
                 .gamma_multiply(opacity * (0.50 + 0.13 * pulse));
             mist.cloud(vec2(0.5 + side * dist, y), radius, seed, time * 1.2, color);
+        }
+    }
+    if metal {
+        metal::smoke(&mut mist, stage);
+        if !stage.show.style.settings.gentle {
+            metal::plumes(&mut mist, stage);
         }
     }
     if rock {
@@ -755,12 +777,9 @@ mod tests {
             }
             let floor = if theme == Theme::Classical { 0.93 } else { 0.8 };
             assert!(frame.iter().any(|p| p.a() > 0));
-            assert!(
-                frame
-                    .iter()
-                    .enumerate()
-                    .all(|(i, p)| p.a() == 0 || (i / WIDTH) as f32 / (HEIGHT as f32) < floor)
-            );
+            assert!(frame.iter().enumerate().all(|(i, p)| p.a() == 0
+                || (i / WIDTH) as f32 / (HEIGHT as f32) < floor
+                || (theme == Theme::Metal && (i % WIDTH).abs_diff(WIDTH / 2) > WIDTH / 3)));
             stage.show.seconds = 1.;
             assert!(frame != smoke_pixels(&ctx, theme, &stage, bounds));
         }

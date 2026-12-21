@@ -1,6 +1,26 @@
+use super::super::strip;
 use super::{Scene, beam, halo, stereo_gain};
 use eframe::egui::{Color32, vec2};
-use std::f32::consts::TAU;
+
+const FALLS: [(f32, f32, f32, f32, f32); 17] = [
+    (18., 218., 12., 58., 2.),
+    (49., 124., 4., 71., 4.),
+    (57., 126., 11., 73., 6.),
+    (79., 217., 14., 108., 8.),
+    (94., 214., 14., 117., 6.),
+    (106., 216., 21., 129., 10.),
+    (140., 171., 5., 52., 3.),
+    (178., 246., 12., 64., 5.),
+    (194., 252., 10., 64., 3.),
+    (207., 334., 8., 41., 2.),
+    (846., 220., -7., 42., 2.),
+    (889., 193., -15., 63., 6.),
+    (899., 191., -13., 61., 5.),
+    (915., 187., -7., 61., 3.),
+    (864., 270., -22., 66., 6.),
+    (879., 266., -16., 60., 9.),
+    (793., 280., -18., 76., 7.),
+];
 
 impl Scene<'_> {
     pub(super) fn cinema(&mut self) {
@@ -76,34 +96,80 @@ impl Scene<'_> {
             );
         }
 
-        // Spray follows each waterfall's lip, horizontal throw and drop.
-        for (index, (x, y, dx, dy, width)) in [
-            (49., 123., 13., 73., 9.),
-            (97., 215., 18., 123., 21.),
-            (139., 170., 6., 52., 4.),
-            (184., 248., 9., 65., 9.),
-            (900., 192., -15., 63., 17.),
-            (869., 269., -19., 65., 14.),
-            (791., 281., -19., 74., 8.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let phase = index as f32 * 2.3;
-            let tint = if x < 150. { ivory } else { water };
-            halo(
-                &mut self.glow,
-                point(x + dx, y + dy),
-                unit * (26. + width),
-                tint.gamma_multiply(local(x) * 0.44),
-            );
-            for i in 0..26 {
-                let seed = i as f32 * 2.399 + phase;
-                let t = (time * (0.75 + 0.18 * seed.sin()) + seed).fract();
-                let path = |u: f32| point(x + width * seed.cos() + dx * u, y + dy * u * u);
-                let color = tint.gamma_multiply(glint(x) * (t * TAU * 0.5).sin() * 0.79);
-                beam(&mut self.glow, path(t), path(t - 0.09), unit * 2.5, color);
-                halo(&mut self.glow, path(t), unit * 2.1, color);
+        // Trace the separate channels around the rocks in the 960 × 540 painting.
+        // Each entry gives the lip, horizontal throw, drop and half-width.
+        for (x, y, dx, dy, width) in FALLS {
+            let gain = local(x);
+            let spray = gain * (width / 7.).min(1.);
+            let tint = if x < 240. { ivory } else { water };
+            let (shade, foam) = if x < 240. {
+                (
+                    Color32::from_rgb(90, 79, 106),
+                    Color32::from_rgb(255, 247, 220),
+                )
+            } else {
+                (
+                    Color32::from_rgb(45, 70, 105),
+                    Color32::from_rgb(201, 230, 255),
+                )
+            };
+            let path = |t: f32| point(x + dx * (1. - (1. - t).powi(3)), y + dy * t * t);
+            // Longer drops take longer to reach the rocks. At a fixed phase a
+            // crest travels down the sheet, stretching as it gains speed.
+            let duration = dy.sqrt() * 0.145;
+            let clock = time / duration;
+            strip(&mut self.glow, 40, 8, |t, u| {
+                let phase = (t - clock) * 23. + x;
+                let curl = (phase + u * 3.).sin() + 0.42 * (phase * 2.3 - u * 5.).sin();
+                let froth =
+                    (0.46 + 0.31 * curl + 0.25 * (phase * 0.63 + u * 12.).cos()).clamp(0., 1.);
+                let offset = width * (u * (0.65 + 0.55 * t) + 0.13 * t * curl);
+                let pos = path(t) + vec2(offset * scale.x, 0.);
+                let edge = (1. - u.abs().powi(3)) * (t * 9.).min(1.) * ((1. - t) * 5.).min(1.);
+                let color = shade.lerp_to_gamma(foam, froth);
+                (pos, color.gamma_multiply(edge * gain * 0.83))
+            });
+
+            // Thin bright threads break up before impact. Keep their tails
+            // downstream of the lip, even on the first frame of a new cycle.
+            for i in 0..10 {
+                let seed = x + i as f32 * 2.399;
+                let t = (clock * (1. + 0.09 * seed.sin()) + seed).fract();
+                let offset = vec2(width * scale.x * 0.88 * seed.cos(), 0.);
+                let color = tint
+                    .gamma_multiply(glint(x) * 0.54 * (width / 5.).min(1.) * (4. * t * (1. - t)));
+                beam(
+                    &mut self.glow,
+                    path(t) + offset,
+                    path((t - 0.085).max(0.)) + offset,
+                    unit * width * 0.18,
+                    color,
+                );
+            }
+
+            // Mist rises and spreads toward the lake. Droplets leave the
+            // impact point on short ballistic arcs within the same bank.
+            let foot = path(1.);
+            for i in 0..9 {
+                let seed = i as f32 * 2.399 + x;
+                let age = (time * (0.32 + 0.06 * seed.cos()) + seed).fract();
+                let drift = width * (1.6 * seed.sin() + age * dx.signum());
+                let pos = foot + scale * vec2(drift, -age * (9. + width) + 3. * seed.cos());
+                let radius = unit * (5. + width) * (0.6 + 1.4 * age);
+                let opacity = spray * 0.11 * (4. * age * (1. - age));
+                halo(&mut self.glow, pos, radius, tint.gamma_multiply(opacity));
+
+                let t = (time * 1.45 + seed).fract();
+                let arc = vec2(
+                    2. * width * t * seed.cos(),
+                    -(4. + width) * 4. * t * (1. - t),
+                );
+                halo(
+                    &mut self.glow,
+                    foot + scale * arc,
+                    unit * 1.4,
+                    tint.gamma_multiply(spray * (1. - t) * 0.52),
+                );
             }
         }
 

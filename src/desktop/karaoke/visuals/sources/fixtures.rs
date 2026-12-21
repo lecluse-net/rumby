@@ -119,7 +119,7 @@ const ROCK: &[Bank] = &[
 
 const METAL: &[Bank] = &[fixed(
     &[((675, 1564), (3176, 1564)), ((791, 1569), (3060, 1568))],
-    (1130., -640.),
+    (1650., -935.),
     14.,
 )];
 
@@ -228,13 +228,15 @@ impl Scene<'_> {
                     let color = if bank.moving {
                         Color32::from_rgb_additive(78, 187, 255)
                     } else if self.theme == Theme::Metal {
-                        Color32::from_rgb_additive(255, 87, 26)
+                        Color32::from_rgb_additive(255, 120, 42)
                     } else {
                         Color32::from_rgb_additive(255, 175, 79)
                     };
                     let power = if rock && !gentle {
                         // Raise the sustained output but keep extra headroom for the kick.
                         0.12 + power * 0.94 + 0.22 * level + 0.18 * audio.pulse
+                    } else if !rock && !gentle {
+                        0.36 + 0.92 * power + 0.26 * level
                     } else {
                         power
                     };
@@ -265,7 +267,9 @@ impl Scene<'_> {
                         radius * 1.3,
                         Color32::WHITE.additive().gamma_multiply(0.75 * power),
                     );
-                    let spread = if bank.moving {
+                    let spread = if !rock && !gentle {
+                        0.062
+                    } else if bank.moving {
                         0.026
                     } else if bank.lenses.len() > 4 {
                         0.025
@@ -280,14 +284,16 @@ impl Scene<'_> {
                         } else {
                             1. + 0.66 * accent
                         };
-                    let strength = if bank.moving {
+                    let strength = if !rock && !gentle {
+                        1.12
+                    } else if bank.moving {
                         0.87
                     } else if bank.lenses.len() > 4 {
                         0.46
                     } else {
                         0.58
                     };
-                    if rock {
+                    if rock || !gentle {
                         // A wider skirt of scattered light makes the air between
                         // the narrow individual shafts visible in the haze.
                         shaft(
@@ -298,7 +304,7 @@ impl Scene<'_> {
                             axis.length() * spread * 3.2,
                             color.gamma_multiply(power * strength * 0.24),
                         );
-                        if group < 2 {
+                        if rock && group < 2 {
                             let pool = origin + axis;
                             let start = self.glow.vertices.len();
                             halo(

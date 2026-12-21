@@ -413,10 +413,12 @@ impl Show {
         };
         let speed = if self.style.settings.gentle { 0.45 } else { 1. };
         self.seconds += dt;
-        if changed || self.style.selection.main != Some(Theme::Rock) || self.style.settings.gentle {
+        let jets_enabled = matches!(self.style.selection.main, Some(Theme::Rock | Theme::Metal))
+            && !self.style.settings.gentle;
+        if changed || !jets_enabled {
             self.jets = Default::default();
         }
-        if self.style.selection.main == Some(Theme::Rock) && !self.style.settings.gentle {
+        if jets_enabled {
             self.jets.advance(dt, lights.pulse, lights.drive);
         }
         self.beats += speed * dt * bpm / 60.0;
@@ -607,6 +609,10 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
             stage.show.gothic,
         );
     }
+    if image.is_none() && style.selection.main == Some(Theme::Metal) {
+        atmosphere::smoke(ui, Theme::Metal, bounds, bounds, &stage, 1.);
+        atmosphere::metal::paint(ui, bounds, bounds, &stage, 1., false);
+    }
     let mut mesh = Mesh::default();
     let mut foreground = Mesh::default();
     let mut cues = Mesh::default();
@@ -764,6 +770,22 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
     foreground.append(cues);
     if !foreground.is_empty() {
         painter.add(Shape::mesh(foreground));
+    }
+}
+
+// Sample a ribbon along its length (0..1) and across its width (-1..1).
+fn strip(mesh: &mut Mesh, rows: u32, cols: u32, sample: impl Fn(f32, f32) -> (Pos2, Color32)) {
+    for row in 0..=rows {
+        for col in 0..=cols {
+            let (point, color) =
+                sample(row as f32 / rows as f32, 2. * col as f32 / cols as f32 - 1.);
+            let i = mesh.vertices.len() as u32;
+            mesh.colored_vertex(point, color);
+            if row > 0 && col > 0 {
+                mesh.add_triangle(i - cols - 2, i - cols - 1, i);
+                mesh.add_triangle(i - cols - 2, i, i - 1);
+            }
+        }
     }
 }
 

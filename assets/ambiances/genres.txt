@@ -1,22 +1,250 @@
-Classical:classical|classique|musique classique|klassik|classica|clasica|klassiek|klassische musik|opera|operette|baroque|chamber|chamber music|musique de chambre|orchestral|orchestra|orchestre|symphony|symphonie|symphonic|symphonique|symphonic orchestra|concerto|choral|choir|chorale|sacred music|musique sacree|gregorian chant|chant gregorien|renaissance|romantic era|early music|contemporary classical|modern classical|neoclassical|piano solo|solo piano|sonata|sonate|ballet|string quartet|minimalism|classical crossover|lied|requiem|cantata|oratorio|organ|clavecin|klavier|классика|古典音乐|クラシック
-Rock:rock|hard rock|alternative rock|indie rock|pop rock|rock pop|classic rock|progressive rock|prog rock|art rock|arena rock|garage rock|psychedelic rock|acid rock|roots rock|blues rock|southern rock|surf rock|stoner rock|soft rock|heavy rock|rockabilly|psychobilly|rock and roll|rock n roll|rock français|rock alternatif|rock en español|rock latino|j rock|krautrock|glam rock|instrumental rock|post rock|math rock|noise rock|space rock|experimental rock|gothic rock|punk|post punk|punk rock|pop punk|skate punk|hardcore punk|punk hardcore|hardcore|ska punk|oi|anarcho punk|emo|emocore|emo pop|screamo|grunge|post grunge|shoegaze|britpop|aor|post hardcore|new wave rock|indie alternative|alternative|power pop|pub rock|symphonic rock|yacht rock|fusion rock|riot grrrl|nu gaze|visual kei|рок|摇滚|ロック
-Metal:metal|heavy metal|thrash|thrash metal|black metal|death metal|doom metal|speed metal|power metal|symphonic metal|metal symphonique|metal gothique|gothic metal|folk metal|viking metal|pagan metal|melodic death metal|melodeath|technical death metal|brutal death metal|symphonic black metal|blackened death metal|atmospheric black metal|industrial metal|alternative metal|nu metal|neo metal|groove metal|progressive metal|prog metal|avant garde metal|glam metal|hair metal|rap metal|post metal|sludge metal|stoner metal|djent|metalcore|deathcore|grindcore|mathcore|goregrind|deathgrind|hardcore metal|melodic metalcore|symphonic power metal|funeral doom|doom death|drone metal|neoclassical metal|nwobhm|metal industriel|pirate metal|symphonic death metal|blackgaze|метал|メタル
-Pop:pop|pop music|indie pop|bedroom pop|art pop|chamber pop|dream pop|electropop|dance pop|k pop|j pop|c pop|mandopop|cantopop|europop|bubblegum pop|teen pop|pop urbaine|pop française|hyperpop|baroque pop|sophisti pop|adult contemporary|easy listening|top 40|hits|schlager|city pop|sunshine pop|indie|alternative pop|avant pop|pop soul|pop internationale|varietes internationales|pop latino|pop rap|поп|流行
-Disco:disco|nu disco|italo disco|euro disco|post disco|space disco|cosmic disco|disco funk|disco house|disco polo|synth disco|hi nrg|boogie disco|eurodance|dance|dancefloor|dance music|club|club dance|freestyle dance|eurobeat|italodance|dance classics|disco soul
-Electro:electro|electronic|electronique|electronica|electronic dance music|edm|musique electronique|house|acid house|deep house|tropical house|future house|progressive house|big room house|slap house|french house|filter house|funky house|afro house|garage house|bass house|electro house|chicago house|tribal house|soulful house|tech house|minimal house|uk garage|ukg|two step|2 step|dubstep|brostep|future bass|bass music|drum and bass|drum n bass|dnb|db|liquid funk|liquid dnb|jungle|breakbeat|breaks|big beat|idm|glitch|glitch hop|trance|psytrance|uplifting trance|progressive trance|goa trance|vocal trance|hard trance|euro trance|dream trance|electro swing|electroclash|moombahton|future garage|speed garage|dubtronica|indietronica|french touch|electronic rock|hardstyle|happy hardcore|riddim|dance electronica|neurofunk|drumstep
-Techno:techno|minimal techno|acid techno|detroit techno|industrial techno|dub techno|hard techno|hardcore techno|melodic techno|deep techno|dark techno|berlin techno|hypnotic techno|ambient techno|techno minimale|schranz|gabber|gabba|hardtek|tribecore|frenchcore|tekno|rave|hard dance|acidcore|speedcore|breakcore|microhouse|minimal|hardgroove|warehouse techno
-Synthwave:synthwave|retrowave|outrun|vaporwave|synthpop|synth pop rock|new wave|cold synth|darksynth|dark synthwave|chillwave|dreamwave|synth funk|synth punk|synthesizer|new romantic|cyberpunk|synth rock|future funk|mallsoft|sovietwave|electronic body pop
-Jazz:jazz|smooth jazz|bebop|hard bop|post bop|cool jazz|jazz fusion|jazz rock|fusion|swing|big band|dixieland|free jazz|avant garde jazz|jazz manouche|gypsy jazz|jazz vocal|vocal jazz|jazz funk|acid jazz|nu jazz|jazz contemporain|jazz instrumental|latin jazz|modal jazz|ragtime|stride|new orleans jazz|soul jazz|jazz piano|traditional jazz|hot jazz|jazz moderne|ethio jazz|jazz trio|jazz orchestra|ジャズ
-Blues:blues|delta blues|electric blues|chicago blues|country blues|texas blues|acoustic blues|piedmont blues|memphis blues|jump blues|blues traditionnel|modern blues|british blues|swamp blues|boogie woogie|blues revival|guitar blues|harmonica blues|west coast blues|blues moderne
-Soul:soul|r and b|rnb|rb|rhythm and blues|rhythm n blues|rhythm blues|neo soul|northern soul|southern soul|motown|blue eyed soul|gospel|spiritual|spirituals|urban contemporary|contemporary rnb|alternative rnb|quiet storm|new jack swing|deep soul|philly soul|memphis soul|soul moderne|doo wop|smooth soul|funk soul|soulful|nu soul
-Rap:rap|hip hop|rap français|hip hop français|rap us|rap game|rap conscient|rap alternatif|boom bap|trap|drill|uk drill|chicago drill|grime|gangsta rap|g funk|west coast hip hop|east coast hip hop|old school hip hop|hip hop instrumental|instrumental hip hop|jazz rap|abstract hip hop|cloud rap|emo rap|horrorcore|crunk|dirty south|hip hop underground|turntablism|rap rock|rapcore|french rap|hip hop soul|phonk|memphis rap|рэп|说唱
-Reggae:reggae|roots reggae|roots|dub|ska|ska revival|rocksteady|dancehall|ragga|raggamuffin|lovers rock|reggae fusion|reggae dub|reggae roots|dub poetry|dubwise|steppers|jamaican|two tone|calypso|soca|mento|zouk|zouk love|kompa
-Latin:latin|latino|latina|musique latine|latin pop|reggaeton|latin trap|salsa|salsa dura|salsa romantica|bachata|merengue|samba|bossa nova|bossa|tango|nuevo tango|cumbia|cumbia villera|mambo|rumba|rhumba|cha cha cha|bolero|flamenco|flamenco nuevo|son cubano|cubano|mariachi|ranchera|banda|norteno|regional mexican|mpb|musica popular brasileira|forro|pagode|tropicalia|samba rock|son montuno|guaracha|latin dance|kizomba|samba jazz|vallenato|dembow
-Country:country|country rock|country pop|country folk|alt country|alternative country|outlaw country|americana|bluegrass|honky tonk|western|western swing|country and western|country gospel|contemporary country|new country|traditional country|cajun|zydeco|nashville sound|tex mex|old time|bakersfield sound|country blues rock|rock country
-Folk:folk|acoustic|acoustique|folk rock|indie folk|folk pop|singer songwriter|songwriter|auteur compositeur interprete|neo folk|traditional folk|contemporary folk|celtic|celtique|irish folk|irish traditional|scottish folk|bluegrass folk|nordic folk|pagan folk|medieval folk|english folk|american folk|folk blues|freak folk|psychedelic folk|americana folk|folk traditionnel|chanson folk|musique bretonne|bal folk|trad folk
-Chanson:chanson|chanson française|chansons françaises|variete|varietes|variete française|varietes françaises|french chanson|french music|french pop|nouvelle scene française|nouvelle chanson française|chanson a texte|chanson realiste|musette|bal musette|accordeon|cabaret|music hall|ye ye|chanson francophone|chanson quebecoise|francophone|chansonnier
-Cinema:soundtrack|soundtracks|ost|original soundtrack|original score|bande originale|bande originale de film|bo|bof|score|film score|movie score|film music|musique de film|musique de films|musique de jeu video|video game music|game soundtrack|vgm|anime|cinematic|cinema|epic|trailer music|epic orchestral|musical|broadway|comedie musicale|film soundtrack|tv soundtrack|film|movies|musique de scene
-Ambient:ambient|ambiance|chill|chill out|chill house|chillhop|lo fi|lo fi hip hop|downtempo|trip hop|new age|lounge|relax|relaxation|meditation|yoga|sleep|drone|dark ambient|space ambient|ambient dub|ambient house|ethereal|atmospheric|soundscape|field recordings|nature|zen|psybient|chillstep|balearic|chill beats|ambient electronic|musique douce|spa|musique relaxante
-World:world|world music|musiques du monde|musique du monde|worldbeat|traditional|traditionnel|ethnic|africaine|african|afrobeat|afrobeats|afropop|afro fusion|amapiano|highlife|soukous|rai|gnawa|chaabi|arabe|arabic|oriental|maghreb|andalou|musique indienne|bollywood|hindustani|carnatic|raga|bhangra|qawwali|sufi|turkish|klezmer|balkan|fado|tango nuevo|gamelan|polynesian|hawaiian|maloya|sega|musique traditionnelle|mandingue|afro|kora|taiko|enka|tuvan|tuareg
-Darkwave:darkwave|coldwave|goth|gothic|gothique|dark cabaret|ethereal wave|industrial|industriel|ebm|electronic body music|aggrotech|futurepop|deathrock|goth rock|witch house|post industrial|industrial rock|dark electro|dark folk|martial industrial|batcave|neue deutsche welle|dark pop
-Funk:funk|funk rock|p funk|g funk instrumental|funkadelic|electro funk|boogie|funk carioca|brazilian funk|psychedelic funk|deep funk|modern funk|minneapolis sound|afro funk|go go|funk metal fusion|funk dance|funky|rare groove|funk pop|funk instrumental|nu funk
+Classical:ambrosian chant|andalusian classical|anglican chant|ars antiqua|ars nova|ars subtilior|art music|art song|bagatelle|ballad opera|ballet|ballet de cour
+Classical:baroque|baroque suite|beijing opera|beneventan chant|brass band|british brass band|burmese classical|byzantine chant|cantata|cantonese opera|canzona|capriccio
+Classical:carnatic classical|celtic chant|chamber|chamber music|chamber orchestra|change ringing|chant gregorien|character piece|chinese classical|chinese opera|chinese revolutionary opera|choir
+Classical:choral|choral symphony|chorale|chorale classique|chorus|church music|cinematic classical|circus march|clasica|classica|classical|classical crossover
+Classical:classical music|classical period|classique|clavecin|comédie-ballet|concert band|concert spiritual|concertina band|concerto|concerto for orchestra|concerto grosso|conducted improvisation
+Classical:contemporary classical|contenance angloise|divertissement|drum and bugle corps|drumline|early music|english pastoral school|étude|expressionism|fantasia|football chant|fugue
+Classical:funeral march|futurism|gallican chant|género chico|género grande|grand opera|gregorian|gregorian chant|grégorien|hard renaissance|henan opera|hindustani classical
+Classical:holy minimalism|impressionism|impromptu|indeterminacy|indian classical|integral serialism|japanese classical|klassiek|klassik|klassische|klassische musik|klavier
+Classical:kontakion|korean classical|korean revolutionary opera|kyivan chant|lauda|lied|lute song|madrigal|march|marching band|mass|mazurka
+Classical:medieval|medieval lyric poetry|mélodie|microtonal classical|military cadence|minimalism|minnesang|modern classical|monodrama|motet|mozarabic chant|musica clasica
+Classical:musica classica|musique baroque|musique classique|musique concrète instrumentale|musique contemporaine|musique de chambre|musique sacree|neoclassical|neoclassicism|neoromanticism|new complexity|nocturne
+Classical:odissi classical|old roman chant|opera|opera-ballet|opera buffa|opéra comique|opera semiseria|opera seria|operatic pop|operetta|operette|oratorio
+Classical:orchestra|orchestral|orchestral song|orchestre|organ|overture|parlour music|passion setting|pep band|persian classical|piano classique|piano solo
+Classical:plainchant|polonaise|post-classical|post-minimalism|prelude|process music|renaissance|requiem|ricercar|romantic classical|romantic era|romantic flow
+Classical:romantic period|romantische oper|russian orthodox liturgical music|sacred harp|sacred music|sarum chant|serenade|serialism|sichuan opera|sinfonia concertante|singspiel|slow waltz
+Classical:solo piano|sonata|sonate|sonorism|soprano|southeast asian classical|spectralism|spiritual art song|sticheron|stochastic music|string quartet|symphonic
+Classical:symphonic mugham|symphonic orchestra|symphonic poem|symphonie|symphonique|symphony|taizé chant|thai classical|theme and variations|tibetan buddhist chant|tiento|toccata
+Classical:tonadilla|totalism|tragédie en musique|troparion|troubadour song|turkish classical|valaam chant|valse|vedic chant|verismo|vietnamese classical|waltz
+Classical:western classical|yangzhou opera|yue opera|zarzuela|zarzuela barroca|zeitoper|znamenny chant|классика|классическая музыка|クラシック|古典音乐|古典音樂
+Rock:acid rock|acoustic rock|afro rock|alpenrock|alternatif et indé|alternative|alternative punk|alternative rock|anarcho punk|anatolian rock|aor|arena rock
+Rock:art punk|art rock|asian rock|avant-prog|bard rock|beat|beat music|beat rock|beatdown hardcore|birmingham sound|blues rock|boogie rock
+Rock:bovver rock|british folk rock|britpop|brutal prog|budget rock|burning spirits|c86|canterbury scene|celtic punk|celtic rock|christian hardcore|christian rock
+Rock:classic rock|comedy rock|cowpunk|crack rock steady|crossover prog|crust punk|cuddlecore|d-beat|dance-punk|dance-punk revival|dance-rock|desert rock
+Rock:donosti sound|dunedin sound|easycore|electropunk|eleki|emo|emo pop|emocore|emoviolence|experimental rock|folk punk|frat rock
+Rock:freakbeat|fusion rock|garage psych|garage punk|garage rock|garage rock revival|geek rock|glam|glam punk|glam rock|gothic rock|grebo
+Rock:group sounds|grunge|grunge alternatif|gypsy punk|hamburger schule|hard rock|hardcore|hardcore punk|heartland rock|heavy psych|heavy rock|hopepunk
+Rock:horror punk|hot rod music|indie alternative|indie alternative rock|indie rock|indie surf|indorock|instrumental rock|j rock|jam band|jovem guarda|könsrock
+Rock:krautrock|latin rock|machine rock|madchester|mainstream rock|math rock|medieval rock|melodic hardcore|merseybeat|midwest emo|mod|mod revival
+Rock:nederbeat|neo-progressive rock|neo-psychedelia|neo-rockabilly|neocrust|neon pop punk|new wave rock|no wave|noise rock|noisecore|nu gaze|occult rock
+Rock:oi|osare kei|paisley underground|piano rock|pigfuck|pop punk|pop rock|pop screamo|post grunge|post hardcore|post punk|post-punk revival
+Rock:post rock|posthardcore punk|power pop|powerviolence|prog|prog rock|progressive post-hardcore|progressive rock|proto-punk|psichedelia occulta italiana|psychedelic|psychedelic rock
+Rock:psychobilly|psychploitation|pub rock|punk|punk hardcore|punk poetry|punk rock|queercore|raga rock|rautalanka|raw punk|riot grrrl
+Rock:rock|rock alternatif|rock and roll|rock andaluz|rock andino|rock en español|rock français|rock indépendant|rock indépendant français|rock jiwang|rock kapak|rock latino
+Rock:rock musical|rock n roll|rock opera|rock pop|rock progressif|rock rural|rock urbano|rock urbano mexicano|rockaballad|rockabilly|rockabilly revival|roots rock
+Rock:sasscore|screamo|seishun punk|shitgaze|shoegaze|ska punk|skacore|skate punk|slacker rock|sleaze rock|slowcore|soft rock
+Rock:soft visual|southern rock|space rock|space rock revival|steampunk|stenchcore|stoner rock|street punk|sufi rock|surf|surf punk|surf rock
+Rock:swamp rock|swancore|symphonic prog|symphonic rock|tough guy hardcore|tropical rock|udigrudi|uk82|viking rock|visual kei|vocal surf|xian psych
+Rock:yacht rock|zamrock|zeuhl|zolo|рок|ロック|摇滚
+Metal:alternative metal|atmospheric black metal|atmospheric sludge metal|avant garde metal|black 'n' roll|black metal|blackened crust|blackened death metal|blackened thrash metal|blackgaze|brutal death metal|celtic metal
+Metal:christian metal|crossover thrash|cyber metal|cybergrind|death 'n' roll|death-doom metal|death metal|death metal mélodique|deathcore|deathgrind|depressive black metal|dissonant black metal
+Metal:dissonant death metal|djent|doom death|doom metal|downtempo deathcore|drone metal|epic doom metal|folk metal|funeral doom|funeral doom metal|funk metal|glam metal
+Metal:goregrind|gorenoise|gothic metal|grindcore|groove metal|hair metal|hardcore metal|heavy metal|heavy métal français|industrial metal|kawaii metal|loud kei
+Metal:mathcore|medieval metal|melodeath|melodic black metal|melodic death metal|melodic metalcore|metal|metal alternatif|metal chrétien|métal extrême|metal fusion|metal gothique
+Metal:metal industriel|metal opera|metal progressif|metal symphonique|metalcore|metallo|mincecore|NDH|neo metal|neoclassical metal|neue deutsche härte|Neue Deutsche Härte metal
+Metal:nintendocore|noisegrind|nu metal|nu-metalcore|nwobhm|old school death metal|pagan black metal|pagan metal|pirate metal|pop metal|pornogrind|post metal
+Metal:power metal|prog metal|progressive metal|progressive metalcore|rap metal|slam death metal|sludge metal|southern metal|speed metal|stoner metal|symphonic black metal|symphonic death metal
+Metal:symphonic metal|symphonic power metal|technical death metal|technical thrash metal|thall|thrash|thrash metal|thrashcore|traditional doom metal|trance metal|trap metal|unblack metal
+Metal:us power metal|viking metal|war metal|метал|металл|ヘヴィメタル|メタル|重金属
+Pop:adult contemporary|akishibu-kei|alternative pop|art pop|avant-garde pop|avant pop|ballad|baroque pop|bedroom pop|bhojpuri pop|bitpop|brill building
+Pop:bubblegum bass|bubblegum pop|c pop|canción melódica|cantopop|chamber pop|chansons de noël|children's music|christmas|christmas music|city pop|contemporary christian
+Pop:dance pop|dansband|dansktop|denpa|digicore|doskpop|dream pop|easy listening|electropop|enfants|estrada|europop
+Pop:glitch pop|hits|hyperpop|hypnagogic pop|idol kayō|indian pop|indie|indie pop|j pop|jangle pop|jesus music|jpop music
+Pop:k pop|kayōkyoku|levenslied|love songs|mandopop|manila sound|math pop|melodico italiano|moe song|mood kayō|musique pour enfants|nederlandse muziek
+Pop:nederpop|neo-city pop|noël|noise pop|nyū myūjikku|oldies|opm|oriental ballad|orthodox pop|palingsound|partyschlager|persian pop
+Pop:picopop|pop|pop anglaise|pop ballad|pop française|pop ghazal|pop internationale|pop kreatif|pop latino|pop minang|pop music|pop raï
+Pop:pop rap|pop soul|pop urbaine|pop yeh-yeh|popular|post-britpop|progressive pop|psychedelic pop|q-pop|retro|romanian popcorn|ryūkōka
+Pop:schlager|schlager deutsch|semi-trot|shibuya-kei|sophisti pop|space age pop|sundanese pop|sunshine pop|swamp pop|t-pop|teen|teen pop
+Pop:tin pan alley|tontipop|top 100|top 40|top 50|toypop|toytown pop|traditional pop|tropipop|trot|turkish pop|twee pop
+Pop:upopo|v-pop|variété internationale|varietes internationales|yakousei|поп|流行|流行音乐
+Disco:80s|alternative dance|années 70 80|années 80|balearic beat|boogie disco|bubblegum dance|carnaval|club|club dance|club music|cosmic disco
+Disco:dance|dance classics|dance music|dance pop disco|dancefloor|dancefloor hits|dark disco|disco|disco dance|disco funk|disco house|disco music
+Disco:disco polo|disco soul|euro dance music|euro disco|eurobeat|eurodance|fête|fêtes|flex dance music|freestyle dance|hands up|hi nrg
+Disco:italo|italo dance music|italo disco|italodance|j-euro|latin disco|lento violento|new beat|noiadance|nu disco|pon-chak disco|post disco
+Disco:red disco|space disco|synth disco|tsonga disco|wa euro
+Electro:2 step|3-step|acholitronix|acid breaks|acid house|acid trance|afro house|amigacore|aquacrunk|artcore|atmospheric drum and bass|autonomic
+Electro:balearic trance|ballroom house|baltimore club|bass house|bass music|bassline|batida|bérite club|big beat|big room house|big room trance|black midi
+Electro:brazilian bass|break-in|breakbeat|breakbeat hardcore|breakbeat kota|breaks|breakstep|briddim|broken beat|brostep|bubbling|bubbling house
+Electro:buchiage trance|budots|celtic electronica|changa tuki|chicago house|colour bass|complextro|cruise|dance electronic|dance electronica|dancefloor drum and bass|dariacore
+Electro:dark garage|dark psytrance|darkcore|darkcore edm|darkstep|db|deathchant hardcore|deathstep|deconstructed club|deep drum and bass|deep house|deep tech
+Electro:demostyle|digital fusion|digital hardcore|diva house|dnb|dream trance|drill and bass|drum & bass|drum and bass|drum n bass|drumstep|dubstep
+Electro:dubtronica|dutch house|dutch trancecore|edm|electro|electro dance|electro-disco|électro française|electro hop|electro house|electro latino|electro swing
+Electro:electro trance|electroacoustic|electroclash|electronic|electronic dance music|electronic rock|electronica|electronica dance|electronicore|electronique|electrotango|elektronik
+Electro:elektronisch|elettronica|epic collage|epic house|euro house|euro trance|experimental electronic|festival progressive house|fidget house|filter house|florida breaks|footwork
+Electro:footwork jungle|forest psytrance|free car music|freeform hardcore|french electro|french house|french touch|full-on|funky breaks|funky house|future bass|future bounce
+Electro:future core|future garage|future house|future rave|future riddim|g-house|garage house|ghetto house|glitch|glitch hop|glitch hop edm|goa
+Electro:goa trance|gospel house|gqom|graphical sound|guaracha edm|halftime|happy hardcore|hard drum|hard house|hard trance|hardbag|hardcore breaks
+Electro:hardstep|hardstyle|hi-tech|hi-tech full-on|hip house|house|idm|indietronica|italo house|j-core|jackin house|jersey club
+Electro:jersey sound|juke|jump up|jungle|jungle dnb|jungle dutch|jungle terror|kawaii future bass|krushclub|latin house|leftfield|liquid dnb
+Electro:liquid funk|liquid riddim|livetronica|lolicore|lowend|mad|maloya électronique|manyao|mashcore|melbourne bounce|melodic bass|melodic dubstep
+Electro:melodic house|melodic trance|merenhouse|midtempo bass|minatory|minimal drum and bass|minimal house|moombahcore|moombahton|musique electronique|neo-trance|neurofunk
+Electro:neurohop|new rave|night full-on|nightcore|nitzhonot|nu skool breaks|organic house|outsider house|philly club|plunderphonics|post-dubstep|power electronics
+Electro:progressive breaks|progressive electronic|progressive house|progressive psytrance|progressive trance|psybreaks|psycore|psytrance|purple sound|ragga jungle|riddim|riddim dubstep
+Electro:sambass|sampledelia|shangaan electro|singeli|siren jam|skullstep|skweee|slap house|soulful house|speed garage|speed house|stutter house
+Electro:suomisaundi|tearout|tearout brostep|tech house|tech trance|techstep|trance|trance 2.0|trancestep|tribal house|tropical house|twerk
+Electro:two step|uk garage|uk hardcore|uk jackin|ukg|uplifting trance|vinahouse|vocal house|vocal trance|west coast breaks|wonky|ytpmv
+Electro:zenonesque|электронная музыка|电子音乐
+Techno:acid|acid techno|acidcore|algorave|ambient techno|bakalao|belgian techno|berlin techno|bleep techno|bouncy techno|breakcore|crossbreed
+Techno:dark techno|deep techno|detroit techno|donk|doomcore|dub techno|dubstyle|early hardstyle|euphoric hardstyle|extratone|flashcore|frapcore
+Techno:free party|free tekno|frenchcore|frenchtek|gabba|gabber|ghettotech|hard beat|hard dance|hard dance music|hard nrg|hard techno
+Techno:hard techno industrial|hard trance techno|hardbass|hardcore gabber|hardcore techno|hardgroove|hardgroove techno|hardtek|hardtekk|hardtekno|hyper techno|hypnotic techno
+Techno:industrial hardcore|industrial techno|jumpstyle|jungle techno|makina|mákina catalana|makina española|máquina|melodic techno|mental tekno|microhouse|minimal
+Techno:minimal techno|modern hardtek|neo rave|nerdcore techno|nu style gabber|nustyle|peak time techno|powerstomp|psystyle|pumpcore|raggatek|rave
+Techno:rave music|rawphoric|rawstyle|remember makina|rominimal|schranz|schranz techno|speedcore|splittercore|tbm|techn|techno
+Techno:techno bass|techno kayō|techno minimale|technobanda|technoid|tekno|tektonik|terror|terrorcore|toytown techno|tribe|tribecore
+Techno:uptempo hardcore|warehouse techno|wonky techno|xtra raw
+Synthwave:8 bit|barber beats|berlin school|bit music|broken transmission|bytebeat|chillsynth|chillwave|chiptune|cold synth|comfy synth|cyberpunk
+Synthwave:dark synthwave|darksynth|dreampunk|dreamwave|dungeon chip|dungeon synth|eccojams|electronic body pop|fm synthesis|future funk|hardvapour|hardwave
+Synthwave:hexd|horror synth|keller synth|mallsoft|minimal synth|minimal wave|moogsploitation|new romantic|new wave|outrun|retrowave|seapunk
+Synthwave:slimepunk|slushwave|sovietwave|spacesynth|spamwave|synth funk|synth pop rock|synth punk|synth rock|synth wave music|synthés|synthesizer
+Synthwave:synthesizers|synthétiseur|synthpop|synthwave|utopian virtual|vapornoise|vaportrap|vaporwave|wave|winter synth
+Jazz:acid jazz|afro-cuban jazz|afro-jazz|avant garde jazz|barbershop|bebop|bebop jazz|big band|big bands|cakewalk|cape jazz|chicago bop
+Jazz:classic jazz|classic ragtime|close harmony|cocktail nation|contemporary jazz|cool jazz|crime jazz|crooner|crossover jazz|dark jazz|dixieland|ethio jazz
+Jazz:experimental big band|flamenco jazz|foxtrot|free improvisation|free jazz|fusion|gypsy jazz|hard bop|hot jazz|indo jazz|instrumental jazz|jazz
+Jazz:jazz blues|jazz classique|jazz contemporain|jazz contemporain instrumental|jazz funk|jazz fusion|jazz guachaca|jazz house|jazz instrumental|jazz manouche|jazz moderne|jazz mugham
+Jazz:jazz orchestra|jazz piano|jazz poetry|jazz pop|jazz rock|jazz trio|jazz vocal|jazz vocal féminin|jazzstep|latin jazz|manouche|modal jazz
+Jazz:modern creative|neo-bop|new jazz|new orleans jazz|novelty piano|nu jazz|nu-jazz fusion|orchestral jazz|paramaribop|post bop|ragtime|ragtime song
+Jazz:smooth jazz|soul jazz|spiritual jazz|standards|stride|sweet jazz|swing|swing revival|third stream|traditional jazz|vocal jazz|vocal jazz standards
+Jazz:vocalese|west coast swing|ジャズ
+Blues:acoustic blues|acoustic chicago blues|acoustic texas blues|african blues|blues|blues acoustique|blues électrique|blues moderne|blues revival|blues traditionnel|boogie blues|boogie woogie
+Blues:british blues|british rhythm & blues|chicago blues|classic blues|country blues|delta blues|desert blues|electric blues|electric texas blues|fife and drum|fife and drum blues|guitar blues
+Blues:harmonica blues|hill country blues|jug band|jump blues|louisiana blues|memphis blues|modern blues|new orleans blues|piano blues|piedmont blues|punk blues|rhythm blues rock
+Blues:sacred steel|soul blues|swamp blues|talking blues|texas blues|texas shuffle|vaudeville blues|west coast blues|work song
+Soul:a cappella|alternative r&b|alternative rnb|beach music|black gospel|blue eyed soul|bluegrass gospel|chicago soul|chipmunk soul|contemporary gospel|contemporary r&b|contemporary rnb
+Soul:country soul|deep soul|doo wop|funk soul|gospel|gospel hymn|jubilee|latin soul|memphis soul|motown|motown sound|neo soul
+Soul:new jack swing|new orleans r&b|northern soul|nu soul|philly soul|praise & worship|praise break|progressive soul|psychedelic soul|quiet storm|r and b|r n b contemporain
+Soul:rb|rhythm & blues soul|rhythm and blues|rhythm blues|rhythm n blues|ring shout|rnb|rnbsoul|samba soul|sermon|slow jam|smooth soul
+Soul:soul|soul funk|soul moderne|soulful|soulful music|southern gospel|southern soul|spiritual|spirituals|traditional black gospel|uk street soul|urban contemporary
+Soul:urban contemporary gospel|vocal|wassoulou
+Rap:abstract hip hop|afro trap|alternative hip hop|arabesk rap|battle rap|battle record|beat poetry|beatboxing|boom bap|bounce|brazilian phonk|britcore
+Rap:chap hop|chicago drill|chicano rap|chopped and screwed|chopper|christian hip hop|cloud rap|coke rap|comedy hip hop|conscious hip hop|country rap|crunk
+Rap:crunkcore|dark plugg|detroit trap|dirty south|drift phonk|drill|drumless hip hop|dungeon rap|east coast hip hop|emo rap|experimental hip hop|festival trap
+Rap:frat rap|freestyle|french rap|g funk|gangsta rap|grime|hanmai|hard trap|hardcore hip hop|heaven trap|hip hop|hip hop français
+Rap:hip hop instrumental|hip hop rap français|hip hop soul|hip hop underground|hipco|hiphoprap|hiplife|horrorcore|houston sound|hybrid trap|hyphy|industrial hip hop
+Rap:instrumental hip hop|jazz rap|jerk|jerk rap|jersey club rap|jersey drill|mafioso rap|memphis rap|miami bass|mobb music|musique urbaine|neo-grime
+Rap:nerdcore|new york drill|no melody trap|old school hip hop|philly club rap|philly drill|phonk|phonk house|plugg|pluggnb|poetry|political hip hop
+Rap:punk rap|rage|ragga hip-hop|rap|rap alternatif|rap conscient|rap fr|rap français|rap francophone|rap game|rap rock|rap us
+Rap:rapcore|ratchet music|regalia|russian rap|samba rap|sample drill|scam rap|sexy drill|sigilkore|sissy bounce|slam|slam poetry
+Rap:slowed & reverb|snap|sound poetry|southern hip hop|spoken word|stoner rap|terror plugg|trap|trap dancehall|trap edm|trap latino|trap shaabi
+Rap:trap soul|tread|turntablism|uk drill|underground hip hop|west coast hip hop|рэп|рэп музыка|说唱
+Reggae:2 tone|afro-zouk|bashment soca|bélé|benna|bouyon|cabo zouk|cadence lypso|cadence rampa|calypso|chutney soca|compas
+Reggae:dancehall|deejay|dub|dub poetry|dubwise|fungi|goombay|gospel reggae|groovy soca|gwo ka|jamaican|jamaican ska
+Reggae:jamaïque|jawaiian|kasékò|kompa|kréyol djaz|lovers rock|mento|méringue|novo dub|pacific reggae|power soca|ragga
+Reggae:ragga dancehall|raggacore|raggamuffin|raggamuffin reggae|rapso|rara|rasin|reggae|reggae dancehall|reggae dub|reggae fusion|reggae panameño
+Reggae:reggae-pop|reggae rock|reggae roots|reggaemuffin|reggea|ripsaw|rocksteady|roots|roots reggae|samba-reggae|seggae|shatta
+Reggae:ska|ska reggae|ska revival|skinhead reggae|soca|spouge|steel band|steppers|third wave ska|tumbélé|two tone|zess
+Reggae:zouk|zouk antillais|zouk love
+Latin:aboio|afoxê|agronejo|arrocha|arrocha sertanejo|arrochadeira|avanzada|axé|bachata|bachatón|baguala|baião
+Latin:bambuco|banda|banda sinaloense|bandinha|batidão romântico|batucada|biguine|bolero|bolero-beat|bolero español|bolero son|bomba
+Latin:bomba del chota|boogaloo|bossa|bossa nova|brega|brega calypso|bulería|bullerengue|cachaca|calipso venezolano|candombe|candombe beat
+Latin:canto a lo poeta|canto cardenche|cantoria|caporal|carimbó|carnavalito|carranga|cha cha cha|chacarera|chamamé|chamamé tropical|chamarrita rioplatense
+Latin:champeta|chanchona|changüí|charanga|chicha|chilena|chimayche|choro|chotis madrileño|ciranda|coco|conga
+Latin:copla|copla cajamarquina|corrido|corrido tumbado|cuarteto|cuban|cubano|cubatón|cueca|cueca brava|cumbia|cumbia amazónica
+Latin:cumbia argentina|cumbia chilena|cumbia colombiana|cumbia mexicana|cumbia norteña mexicana|cumbia norteña peruana|cumbia peruana|cumbia pop|cumbia rebajada|cumbia salvadoreña|cumbia sanjuanera|cumbia santafesina
+Latin:cumbia sonidera|cumbia sureña peruana|cumbia tejana|cumbia turra|cumbia villera|cumbiatón|cuplé|currulao|cururu|danzón|dembow|dennery segment
+Latin:descarga|digital cumbia|doble paso|dobrado|duranguense|embolada|fandango|fandango caiçara|festejo|filin|finnish tango|flamenco
+Latin:flamenco nuevo|flamenco pop|forro|forró de favela|forró eletrônico|forró universitário|frevo|frevo-canção|frevo de bloco|frevo de rua|frevo elétrico|gaita zuliana
+Latin:grupera|guaguancó|guajira|guaracha|guaracha santiagueña|guarania|guitarrada|habanera|harawi|huapango|huaylarsh|huayno
+Latin:huayno con arpa|jácara|jongo|joropo|jota|kizomba|lambada|landó|latin|latin ballad|latin dance|latin pop
+Latin:latin trap|latina|latine|latino|latino americano|latino dance|latino pop|latinoamérica|lundu|malagueña venezolana|mambo|mambo chileno
+Latin:mambo urbano|mangue beat|maracatu|marchinha|mariachi|marinera|marinera norteña|maxixe|merecumbé|merengue|merengue típico|merequetengue
+Latin:milonga|milonga ciudadana|moda de viola|modinha|morenada|movimiento alterado|mpb|muliza|murga|murga uruguaya|música cebolla|música criolla
+Latin:música latina|música llanera|musica popular brasileira|música típica chilena|musique latine|narcocorrido|neoperreo|nortec|norteno|nueva canción|nueva canción chilena|nueva canción española
+Latin:nueva cumbia chilena|nueva trova|nuevo cancionero|nuevo flamenco|nuevo tango|onda nueva|pachanga|pagodão|pagode|pagode romântico|palo de mayo|pandilla
+Latin:parang|partido alto|pasillo|pasodoble|payada|pilón|pirekua|piseiro|plena|polca criolla|polka paraguaya|porro
+Latin:punta|punto|ranchera|rasqueado cuiabano|rasteirinha|reggaeton|reggaetón latino|regional mexican|regional mexicano|reparto|repente|rhumba
+Latin:ritmada|rkt|rumba|rumba catalana|rumba cubana|rumba flamenca|saeta|salsa|salsa choke|salsa dura|salsa romantica|samba
+Latin:samba-canção|samba-choro|samba de breque|samba de gafieira|samba de roda|samba de terreiro|samba-enredo|samba-exaltação|samba jazz|samba-joia|samba rock|sambalanço
+Latin:sanjuanito|saya afroboliviana|seguidilla|seresta|sertanejo|sertanejo raiz|sertanejo romântico|sertanejo universitário|sevillanas|sierreño|sikuri|son calentano
+Latin:son cubano|son de pascua|son huasteco|son istmeño|son jarocho|son montuno|son nica|songo|tajaraste|tamborera|tamborito|tango
+Latin:taquirari|tecnobrega|tecnocumbia|tecnomerengue|tecnorumba|tejano|timba|toada de boi|tonada asturiana|tonada potosina|tondero|tribal guarachero
+Latin:tropicalia|tropicanibalismo|trova|trova yucateca|tumba|tumba francesa|vallenato|vals criollo|vals venezolano|valsa brasileira|vanera|villancico
+Latin:xaxado|xote|xuc|yaraví|yu-mex|zamacueca|zamba
+Country:alt country|alternative country|americana|bakersfield sound|blue grass music|bluegrass|boyfriend country|bro-country|cajun|cajun music|classic country|contemporary country
+Country:cosmic country|country|country américaine|country and irish|country and western|country blues rock|country folk|country gospel|country music|country pop|country rock|country yodeling
+Country:countrypolitan|cowboy poetry|honky tonk|jamgrass|nashville sound|neo-traditional country|new country|new mexico music|nouveau zydeco|old time|outlaw country|progressive bluegrass
+Country:progressive country|red dirt|rock country|rustic stomp|scrumpy and western|tex mex|texas country|traditional bluegrass|traditional country|truck driving country|urban cowboy|western
+Country:western country|western swing|zydeco
+Folk:acoustic|acoustique|alternative folk|american folk|american primitive guitar|americana folk|anti-folk|appalachian folk|auteur compositeur interprete|avant-folk|avtorskaya pesnya|bagad
+Folk:bal folk|bardcore|bluegrass folk|breton|bretonne|campus folk|canto degli alpini|canzone d'autore|cape breton fiddling|celtic|celtic folk music|celtic music
+Folk:celtique|chamber folk|chanson bretonne|chanson folk|chants de marins|chicago polka|cleveland-style polka|contemporary folk|contra|drinking song|eastern-style polka|english folk
+Folk:euskal kantagintza berria|fahrtenlied|filk|folk|folk blues|folk pop|folk rock|folk traditionnel|folkhop|folklore|folktronica|freak folk
+Folk:free folk|gaelic psalm singing|guitare acoustique|hornpipe|humppa|hungarian folk|indie folk|irish folk|irish traditional|irlandais|irlandaise|james bay fiddling
+Folk:joik|kan ha diskan|ländlermusik|liedermacher|loner folk|medieval folk|métis fiddling|miejski folk|muiñeira|musique bretonne|musique celtique|neo-acoustic
+Folk:neo folk|neo-medieval folk|néo-trad|neofolklore|nordic folk|nova cançó|pagan folk|pásztordal|pìobaireachd|pipe band music|polifonia occitana|polka
+Folk:progressive folk|psychedelic folk|puirt à beul|red song|runo song|sardana|schottische|scottish country dance music|scottish folk|sea shanty|sean-nós|singer songwriter
+Folk:skiffle|songwriter|stomp and holler|trad|trad folk|traditional folk|trampská hudba|trompe de chasse|turbo-folk|turkish folk|volkstümliche musik|waulking song
+Folk:white voice|wyrd folk|yodeling
+Chanson:accordeon|années 60 fr|bal musette|cabaret|chanson|chanson a texte|chanson d'auteur|chanson engagée|chanson fr|chanson française|chanson francaise classique|chanson francophone
+Chanson:chanson humoristique|chanson populaire|chanson quebecoise|chanson realiste|chansonnier|chansons|chansons françaises|chant français|comedy|francophone|french chanson|french music
+Chanson:french pop|french songs|french variety|general french|humor|humour|kabarett|kleinkunst|musette|music hall|musique française|nouvelle chanson
+Chanson:nouvelle chanson française|nouvelle scene française|prank calls|revue|russian chanson|satire|sketch comedy|standup comedy|vari|variete|variété fr|variete française
+Chanson:varietes|variétés fr|varietes françaises|variétoche|vaudeville|ye ye|yéyés
+Cinema:anime|anime soundtrack|audio documentary|audio drama|banda sonora|bande original|bande originale|bande originale de film|bande originale de série|bande originale du film|bande son|bande sonore
+Cinema:bandes originales|bo|bof|broadway|cinema|cinematic|colonna sonora|comedie musicale|epic|epic orchestral|fairy tale|film
+Cinema:film music|film score|film scores|film soundtrack|filmi|filmmusik|game|game music|game soundtrack|jeu vidéo|jeux vidéo|jeux videos
+Cinema:motion picture soundtrack|movie score|movie soundtrack|movies|musica de cine|musical|musical theatre music|musique de film|musique de films|musique de jeu video|musique de jeux vidéo|musique de scene
+Cinema:musique de série|musiques de film|musiques de films|original game soundtrack|original motion picture score|original motion picture soundtrack|original score|original soundtrack|ost|production music|score|score orchestral
+Cinema:série tv|showtune|sound effects|sound track music|soundtrack|soundtracks|television|theme music|theme song|trailer|trailer music|tv series
+Cinema:tv soundtrack|tv themes|vgm|video game|video game music|саундтрек|サウンドトラック|原声带
+Ambient:acousmatic|ambiance|ambiant|ambiante|ambient|ambient americana|ambient dub|ambient electronic|ambient house|ambient music|ambient noise wall|ambient plugg
+Ambient:ambient pop|ambient trance|andean new age|animal sounds|ascolto|asmr|atmospheric|avant-garde|balearic|binaural beats|birdsong|black ambient
+Ambient:broadband noise|celtic new age|chill|chill beats|chill house|chill out|chillhop|chillout music|chillstep|dark ambient|data sonification|downtempo
+Ambient:downtempo electronic|dream|drone|eai|ethereal|exotica|experimental|field recording|field recordings|fourth world|guided meditation|hauntology
+Ambient:illbient|instrumental|instrumentale|instrumentals|instrumentaux|interview|kankyō ongaku|keyboard|lecture|light music|lo fi|lo fi hip hop
+Ambient:lo-fi house|lounge|lounge music|lowercase|lullaby|mantra|meditation|meditative|microsound|musique concrète|musique de relaxation|musique douce
+Ambient:musique expérimentale|musique instrumentale|musique relaxante|musique zen|musiques de relaxation|native american new age|nature|nature sounds|neoclassical new age|new age|non-music|onkyo
+Ambient:piano|piano instrumental|psybient|rain sounds|reductionism|relax|relaxation|relaxing|relaxing music|ritual ambient|sleep|sleep music
+Ambient:sound art|sound collage|soundscape|soundscapes|spa|space ambient|speech|tape music|text-sound composition|tribal ambient|trip hop|weightless
+Ambient:whale song|whistling|yoga|zen
+World:aak|abhang|adhan|adhunik geet|africaine|african|african music|afrique|afro|afro fusion|afrobeat|afrobeat music
+World:afrobeats|afropiano|afropop|afroswing|agbadza|agbekor|ahwash|aita|al jeel|aleke|algerian chaabi|alloukou
+World:alté|amapiano|ambasse bey|american gamelan|andalou|apala|arabe|arabesk|arabic|ashkenazi cantorial music|asia|asian
+World:assiko|aziatische muziek|bacardi|baila|baisha xiyue|baithak gana|balani show|balinese gamelan|balitaw|balkan|balkans|bandari
+World:banga|bantengan|baqashot|batonebi songs|batuque|baul gaan|bedoui wahrani|bend-skin|benga|beni|beompae|bhajan
+World:bhangra|bhavageethe|bikutsi|biraha|bocet|boduberu|boedra|bogino duu|bollywood|bollywood music|bongo flava|bozlak
+World:burger-highlife|burmese mono|burmese stereo|burrakatha|ca trù|campursari|cante alentejano|cantu a chiterra|cantu a tenore|canzone napoletana|canzone neomelodica|carnatic
+World:central asian throat singing|chaabi|chakacha|chalga|chamarrita açoriana|changjak gugak|chaozhou xianshi|chazzanut|chèo|chimurenga|chinese literati music|chöd
+World:chuscada|chutney|cilokaq|coladeira|colindă|congolese rumba|coon song|coupé-décalé|csárdás|cải lương|dabke|dangak
+World:dangdut|danmono|dechovka|desgarrada|dhaanto|dhol tasha|dhrupad|dikir barat|dimotiko|djanba|dohori|doina
+World:dondang sayang|dongjing|dongzu dage|doomgaze|duma|enka|éntekhno|ethnic|fado|fado de coimbra|fakaseasea|falak
+World:famo|fantezi|fijiri|filipino rondalla|fon leb|fuji|funaná|fusion gugak|gaana|gagaku|gagok|gambang kromong
+World:gamelan|gamelan angklung|gamelan beleganjur|gamelan degung|gamelan gambang|gamelan gender wayang|gamelan gong gede|gamelan gong kebyar|gamelan jegog|gamelan joged bumbung|gamelan salendro|gamelan sekaten
+World:gamelan selunding|gamelan semar pegulingan|gamelan siteran|gamelan surakarta|garba|genge|gengetone|ghazal|ginan|gnawa|gommance|gondang
+World:griot|gstanzl|guangdong yinyue|guayla|gufeng|guggenmusik|gumbe|guoyue|għana|haitian vodou drumming|hambo|haozi
+World:hapa haole|harana|hát tuồng|hawaiian|heikyoku|highlife|himene tarava|hindustani|honkyoku|hyangak|iavnana|inde
+World:iraqi maqam|isa|isicathamiya|islamic modal music|islamic religious music|izlan|izvorna bosanska muzika|jaipongan|javanese gamelan|jeongak|jhumar|jiangnan sizhu
+World:jibonmukhi gaan|jit|jiuta|jùjú|junkanoo|jōruri|kacapi suling|kadodi|kadongo kamu|kafi|kagura|kai
+World:kakawin|kalattut|kalindula|kalon'ny fahiny|kaneka|kantan chamorrita|kanto|kantruem|kapuka|kecak|keroncong|kete
+World:ketuk tilu|khrueang sai|khyal|kidandali|kidumbak|kilapanga|kirtan|klapa|klasik|klezmer|kliningan|konnakol
+World:koplo|kora|korean ballad|kouta|krakowiak|kuda lumping|kuduro|kujawiak|kulintang|kumi-daiko|kumiuta|kundiman
+World:kunqu|kwaito|kwassa kwassa|kwela|laiko|langgam jawa|lavani|liscio|liwa|luk krung|luk thung|maddahi
+World:maftirim|maghreb|maghrebine|mahori|mahraganat|makossa|malay gamelan|malhun|malouf|maloya|maloya élektrik|mandingue
+World:manele|mangambeu|mappila|marabi|marrabenta|maskanda|mataali|mbalax|mbaqanga|mbolé|mbube|mchiriku
+World:meiji shinkyoku|menzuma|meyxana|mgodro|min'yō|minstrelsy|modern laiko|mor lam|mor lam sing|morna|moroccan chaabi|moutya
+World:muak|mugham|mugithi|mulatós|música de intervenção|música festera|musique africaine|musique arabe|musique asiatique|musique du monde|musique indienne|musique orientale
+World:musique traditionnelle|musiques africaines|musiques du monde|musiques traditionnelles|muzika mizrahit|muzika yehudit mekorit|muzikat dika'on|muziki wa dansi|mūsīqā lubnāniyya|nagara naam|nagauta|nanguan
+World:narodnozabavna glasba|nasheed|natya sangeet|neo kyma|nepali lok geet|ngâm thơ|ngoma|nhạc tiền chiến|nhạc vàng|nhạc đỏ|nigun|njuup
+World:noh|nóta|oberek|ogene music|omutibo|ondō|ori deck|oriental|orientale|orkes gambus|özgün müzik|paghjella
+World:pala|palm-wine|pansori|phleng phuea chiwit|pimba|pinpeat|piosenka aktorska|piphat|piyyut|pizzica|polynesian|powada
+World:progressive|pungmul|puxa|qaraami|qasidah modern|qawwali|quan họ|quyi|rabbit song|rabiz|raga|rai
+World:raï moderne|raqs baladi|rebetiko|regionales|rigsar|rizitika|rom kbach|russian romance|rōkyoku|sa'idi|salegy|saluang klasik
+World:samri|sanjo|santé engagé|sarala gee|sawt|sega|séga tambour|semba|seto leelo|sevdalinka|shaabi|shabad kirtan
+World:shan'ge|shanto|shashmaqam|shidaiqu|shima-uta|shinkyoku|shoor|shōmyō|sigidrigi|sinawi|sitarsploitation|sizhu music
+World:skiladiko|skizzo|slack-key guitar|song of sana’a|soukous|south africa|staïfi|stornello|stotra|sufi|sufiana kalam|sungura
+World:sutartinės|sōkyoku|taarab|taiko|takamba|talempong|talempong goyang|tallava|tammurriata|tân cổ giao duyên|tango nuevo|tanjidor
+World:taoist ritual music|tappa|tarana|tarantella|tarawangsa|tarraxinha|tassa|tassu|tchinkoumé|tembang cianjuran|thumri|timbila
+World:tivaner inngernerlu|tizita|township bubblegum|township jive|tradi-moderne congolais|tradi-moderne ivoirien|traditional|traditional séga|traditionnel|trallalero|trikitixa|tsapiky
+World:tsugaru-jamisen|tuareg|turkish|tuvan|twoubadou|uaajeerneq|ufie music|unakesa|unyago|urtiin duu|urumi melam|uyghur muqam
+World:uzun hava|vaigat|verbunkos|vietnamese bolero|visa|vude|waila|waka|wangga|wong shadow|world|world fusion
+World:world music|world traditional|worldbeat|worldbeat music|xẩm|yakshagana|yanyue|yayue|yukar|zema|zemirot|zeybek
+World:zhongguo feng|ziglibithy|zikiri|zinli|zoblazo|zohioliin duu|zouglou|čalgija|ʻōteʻa
+Darkwave:aggrotech|batcave|black noise|coldwave|cut-up noise|dark ambient industrial|dark cabaret|dark electro|dark electro industrial|dark folk|dark music|dark pop
+Darkwave:darkwave|death industrial|deathrock|deutscher krach|dungeon sound|ebm|electro-industrial|electronic body music|ethereal wave|futurepop|goth|goth rock
+Darkwave:gothic|gothic country|gothic industrial|gothique|gothique industriel|harsh noise|harsh noise wall|industrial|industrial folk song|industrial musical|industrial rock|industriel
+Darkwave:martial industrial|neoclassical dark wave|neue deutsche todeskunst|neue deutsche welle|noise|post industrial|power noise|witch house
+Funk:afro funk|arrocha funk|baile funk|beat bolha|beat bruxaria|beat fino|boogie|bounce beat|brasil funk|brazilian funk|brega funk|brit funk
+Funk:country boogie|deep funk|drumfunk|electro funk|eletrofunk|free funk|funk|funk automotivo|funk brasileiro|funk carioca|funk consciente|funk dance
+Funk:funk de bh|funk instrumental|funk mandelão|funk melody|funk metal fusion|funk ostentação|funk pop|funk proibidão|funk rock|funkadelic|funknejo|funkot
+Funk:funktronica|funky|funky soul|g funk instrumental|ghetto funk|go go|latin funk|mega funk|microfunk|minneapolis sound|modern funk|nu funk
+Funk:p funk|porn groove|psychedelic funk|rare groove|tamborzão|tecnofunk|trapfunk|uk funky

@@ -146,6 +146,9 @@ pub(super) fn paint(ui: &Ui, bounds: Rect, theme: Theme, stage: &Stage) {
     let painter = ui.painter_at(bounds);
     painter.add(Shape::mesh(mesh));
     atmosphere::smoke(ui, theme, rect, bounds, stage, fade);
+    if theme == Theme::Metal {
+        atmosphere::metal::paint(ui, rect, bounds, stage, fade, true);
+    }
     if let Some(mask) = slide.sky {
         painter.add(Shape::mesh(atmosphere::beacon(
             &mask, rect, bounds, stage, fade,
