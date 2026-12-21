@@ -10,7 +10,7 @@ use eframe::egui::Context;
 pub(crate) use providers::Config;
 use providers::Kind;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub(crate) fn resolve(source: &str, id: &str) -> Result<Request> {
     let mut config = Preferences::load()?
@@ -284,6 +284,7 @@ pub(super) struct Sources {
     pub draft: Vec<Config>,
     collections: BTreeMap<String, Collection>,
     generation: u64,
+    pending: VecDeque<Config>,
     mixes: Mixes,
     pub mix_error: Option<String>,
     pub new_mix: String,
@@ -325,6 +326,37 @@ impl Sources {
         }
     }
 
+    fn schedule(&mut self, configs: Vec<Config>, primary: Option<&str>, primary_busy: bool) {
+        self.pending.clear();
+        for config in configs {
+            let key = config.key();
+            let collection = self.collections.entry(key).or_default();
+            collection.name = config.name.clone();
+            let account = config.server().map(|s| s.account_key());
+            if account.is_some() && account.as_deref() == primary {
+                collection.loading = false;
+                collection.error = None;
+                // A connection automatically starts the selected Emby import.
+                if !primary_busy {
+                    self.pending.push_front(config);
+                }
+                continue;
+            }
+            if config.kind == Kind::Folder && collection.loading {
+                continue;
+            }
+            collection.loading = false;
+            self.pending.push_back(config);
+        }
+    }
+
+    fn next_source(&mut self, primary_busy: bool) -> Option<Config> {
+        if primary_busy || self.loading() {
+            return None;
+        }
+        self.pending.pop_front()
+    }
+
     pub fn loading(&self) -> bool {
         self.collections.values().any(|c| c.loading)
     }
@@ -339,7 +371,7 @@ impl Sources {
         }
     }
 
-    fn active_configs(&self) -> impl Iterator<Item = &Config> {
+    pub(super) fn active_configs(&self) -> impl Iterator<Item = &Config> {
         self.configs.iter().filter(|c| c.indexed())
     }
 
@@ -374,6 +406,14 @@ impl Sources {
             && let Some(collection) = self.collections.get_mut(&key)
         {
             collection.loading = false;
+        }
+    }
+
+    pub fn clear_library_error(&mut self, account: Option<&str>) {
+        if let Some(key) = self.library_config(account).map(Config::key)
+            && let Some(collection) = self.collections.get_mut(&key)
+        {
+            collection.error = None;
         }
     }
 
@@ -469,12 +509,8 @@ impl Sources {
 impl Desktop {
     pub(super) fn refresh_sources(&mut self, ctx: &Context) {
         self.reconcile_library(ctx);
-        self.sync_sources(ctx, false);
-    }
 
-    fn sync_sources(&mut self, ctx: &Context, rescan: bool) {
         self.sources.generation += 1;
-        let version = self.sources.generation;
         let configs: Vec<_> = self.sources.active_configs().cloned().collect();
         let keys: std::collections::HashSet<_> = configs.iter().map(Config::key).collect();
         let keep = |track: &Track| match &track.source {
@@ -505,36 +541,74 @@ impl Desktop {
             keep
         });
         self.sources.dirty = true;
-        for config in configs {
-            let key = config.key();
-            let collection = self.sources.collections.entry(key.clone()).or_default();
-            collection.name = config.name.clone();
-            let account = config.server().map(|s| s.account_key());
-            if account.is_some() && account == self.emby_account {
-                collection.loading = self.catalog.is_none() && self.connecting;
-                collection.error = self.connection_error.clone();
-                if rescan && self.server.is_none() {
+        self.sources.schedule(
+            configs,
+            self.emby_account.as_deref(),
+            self.connecting || self.sync_cancel.is_some(),
+        );
+        self.advance_sources(ctx);
+    }
+
+    pub(super) fn sync_busy(&self) -> bool {
+        self.connecting
+            || self.sync_cancel.is_some()
+            || self.sources.loading()
+            || !self.sources.pending.is_empty()
+    }
+
+    pub(super) fn sync_errors(&self) -> String {
+        self.sources
+            .collections
+            .values()
+            .filter_map(|c| {
+                c.error
+                    .as_ref()
+                    .map(|error| format!("{} · {error}", c.name))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(super) fn sync_status(&self) -> String {
+        if self.sync_cancel.is_some()
+            && let Some(note) = &self.sync_note
+        {
+            return note.clone();
+        }
+        self.sources
+            .collections
+            .values()
+            .find(|c| c.loading)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| tr("Actualiser les catalogues").into())
+    }
+
+    pub(super) fn advance_sources(&mut self, ctx: &Context) {
+        if let Some(config) = self
+            .sources
+            .next_source(self.connecting || self.sync_cancel.is_some())
+        {
+            if let Some(server) = config.server()
+                && self.emby_account.as_ref() == Some(&server.account_key())
+            {
+                if self.server.is_some() {
+                    self.start_sync(ctx);
+                } else {
                     self.connect(ctx);
                 }
-                continue;
+                return;
             }
+            if config.kind == Kind::Folder {
+                self.start_local(config, local::Mode::Scan, ctx);
+                return;
+            }
+            let version = self.sources.generation;
+            let key = config.key();
+            let account = config.server().map(|s| s.account_key());
             let folders = account
                 .as_ref()
                 .and_then(|id| self.emby_folders.get(id).cloned());
-            if config.kind == Kind::Folder {
-                if !collection.loading && (rescan || collection.job.is_none()) {
-                    self.start_local(
-                        config,
-                        if rescan {
-                            local::Mode::Scan
-                        } else {
-                            local::Mode::Load
-                        },
-                        ctx,
-                    );
-                }
-                continue;
-            }
+            let collection = self.sources.collections.get_mut(&key).unwrap();
             collection.loading = true;
             collection.error = None;
             collection.cancel = Default::default();
@@ -604,7 +678,18 @@ impl Desktop {
         collection.name = config.name.clone();
         let cache = self.sources.cache.clone();
         let root = ctx.clone();
+        let send = self.send.clone();
+        let version = self.sources.generation;
+        let load_cache = collection.rows.is_empty() && matches!(mode, local::Mode::Scan);
         self.background(ctx, move || {
+            if load_cache
+                && let Some(cache) = &cache
+                && let Ok(rows) = local::cached(cache, &key)
+                && !rows.is_empty()
+            {
+                let _ = send.send(Message::SourceCached(version, key.clone(), rows));
+                root.request_repaint_of(eframe::egui::ViewportId::ROOT);
+            }
             let result = cache
                 .ok_or_else(|| Box::<dyn std::error::Error>::from(tr("Cache indisponible.")))
                 .and_then(|cache| local::run(&cache, &config, mode, &job))
@@ -662,6 +747,44 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn sync_waits_for_each_source_and_continues_after_failure() {
+        let mut sources = Sources::default();
+        for (kind, address) in [
+            (Kind::Folder, "/music"),
+            (Kind::Emby, "https://music.test"),
+            (Kind::Jellyfin, "https://other.test"),
+            (Kind::Folder, "/disabled"),
+        ] {
+            sources.configs.push(Config {
+                kind,
+                address: address.into(),
+                token: "test".into(),
+                enabled: address != "/disabled",
+                ..Default::default()
+            });
+        }
+        let primary = sources.configs[1].server().unwrap().account_key();
+        for connecting in [true, false] {
+            sources.schedule(
+                sources.active_configs().cloned().collect(),
+                Some(&primary),
+                connecting,
+            );
+            if !connecting {
+                assert_eq!(sources.next_source(false).unwrap().kind, Kind::Emby);
+            }
+            assert!(sources.next_source(true).is_none());
+            let folder = sources.next_source(false).unwrap();
+            assert_eq!(folder.kind, Kind::Folder);
+            sources.collections.get_mut(&folder.key()).unwrap().loading = true;
+            assert!(sources.next_source(false).is_none());
+            sources.received(sources.generation, folder.key(), Err("offline".into()));
+            assert_eq!(sources.next_source(false).unwrap().kind, Kind::Jellyfin);
+            assert!(sources.next_source(false).is_none());
+        }
+    }
 
     #[test]
     fn disabled_sources_keep_their_key_and_settings_but_cannot_play() {

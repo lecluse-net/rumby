@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Ei voi valita kansiota.",
   "Le chemin doit être en UTF-8.": "Reitin on oltava UTF-8:ssä.",
   "+ Ajouter une source": "+ Lisää lähde",
+  "Synchro": "Synkronoi",
   "Actualiser les catalogues": "Päivitä luettelot",
   "Désactivée": "Pois käytöstä",
   "En cours…": "Edistyksessä…",

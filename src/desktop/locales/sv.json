@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Kan inte välja mapp.",
   "Le chemin doit être en UTF-8.": "Vägen måste vara i UTF-8.",
   "+ Ajouter une source": "+ Lägg till källa",
+  "Synchro": "Synka",
   "Actualiser les catalogues": "Uppdatera kataloger",
   "Désactivée": "Inaktiverad",
   "En cours…": "I framsteg…",

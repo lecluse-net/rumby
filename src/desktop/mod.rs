@@ -945,9 +945,10 @@ impl Desktop {
         if self.sync_cancel.is_some() {
             return;
         }
-        let (Some(server), Some(cache)) = (self.server.clone(), self.cache.clone()) else {
+        let Some(server) = self.server.clone() else {
             return;
         };
+        let cache = self.cache.clone();
         let folders = self.active_folders().cloned();
         let needs_catalog = self.catalog.is_none();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -975,9 +976,15 @@ impl Desktop {
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                if cache.save(&catalog)? || needs_catalog {
+                let Some(cache) = cache else {
+                    publish(Message::Catalog(version, catalog));
+                    return Err(tr("Cache indisponible.").into());
+                };
+                let saved = cache.save(&catalog);
+                if needs_catalog || !matches!(saved, Ok(false)) {
                     publish(Message::Catalog(version, catalog.clone()));
                 }
+                saved?;
                 cache.sync_covers(&catalog, &server, &cancelled, |done, total| {
                     publish(Message::SyncProgress(
                         version,
@@ -2193,7 +2200,11 @@ impl Desktop {
                 self.sync_cancel = None;
                 self.next_sync = Some(Instant::now() + SYNC_INTERVAL);
                 self.sync_note = Some(match result {
-                    Ok(()) => tr("Bibliothèque synchronisée").to_string(),
+                    Ok(()) => {
+                        self.sources
+                            .clear_library_error(self.emby_account.as_deref());
+                        tr("Bibliothèque synchronisée").to_string()
+                    }
                     Err(error) => {
                         self.sources
                             .library_error(self.emby_account.as_deref(), error.clone());
@@ -2381,12 +2392,17 @@ impl Desktop {
     }
 
     fn update_background(&mut self, ctx: &Context) {
+        self.advance_sources(ctx);
         if self.next_sync.is_some_and(|next| Instant::now() >= next) {
-            self.next_sync = None;
-            if self.server.is_some() {
-                self.start_sync(ctx);
+            if self.sync_busy() {
+                self.next_sync = Some(Instant::now() + Duration::from_secs(5));
             } else {
-                self.connect(ctx);
+                self.next_sync = None;
+                if self.server.is_some() {
+                    self.start_sync(ctx);
+                } else {
+                    self.connect(ctx);
+                }
             }
         }
         if self.waiting_for_shuffle

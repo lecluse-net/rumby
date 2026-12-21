@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Cannot select folder.",
   "Le chemin doit être en UTF-8.": "The path must be in UTF-8.",
   "+ Ajouter une source": "+ Add source",
+  "Synchro": "Sync",
   "Actualiser les catalogues": "Refresh catalogs",
   "Désactivée": "Disabled",
   "En cours…": "In progress…",

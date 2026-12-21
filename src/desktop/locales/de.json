@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Kann nicht ausgewählt werden.",
   "Le chemin doit être en UTF-8.": "Der Weg muss in UTF-8 sein.",
   "+ Ajouter une source": "+ Quelle hinzufügen",
+  "Synchro": "Sync",
   "Actualiser les catalogues": "Kataloge aktualisieren",
   "Désactivée": "Deaktiviert",
   "En cours…": "Im Fortschritt…",

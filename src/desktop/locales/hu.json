@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Nem tudja kiválasztani a fájlt.",
   "Le chemin doit être en UTF-8.": "Az útvonalnak UTF-8-ban kell lennie.",
   "+ Ajouter une source": "+ Forrás hozzáadása",
+  "Synchro": "Szinkronizálás",
   "Actualiser les catalogues": "Katalógusok frissítése",
   "Désactivée": "Letiltva",
   "En cours…": "A fejlődésben…",

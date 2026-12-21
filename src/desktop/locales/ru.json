@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Невозможно выбрать папку.",
   "Le chemin doit être en UTF-8.": "Путь должен быть в формате UTF-8.",
   "+ Ajouter une source": "+ Добавить источник",
+  "Synchro": "Синхронизация",
   "Actualiser les catalogues": "Обновить каталоги",
   "Désactivée": "Отключён",
   "En cours…": "В прогрессе…",

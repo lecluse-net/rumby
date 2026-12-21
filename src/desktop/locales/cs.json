@@ -196,6 +196,7 @@
   "Sélection du dossier impossible.": "Není možné vybrat složku.",
   "Le chemin doit être en UTF-8.": "Cesta musí být v UTF-8.",
   "+ Ajouter une source": "+ Přidat zdroj",
+  "Synchro": "Synchronizovat",
   "Actualiser les catalogues": "Aktualizovat katalogy",
   "Désactivée": "Vypnuto",
   "En cours…": "V pokroku…",

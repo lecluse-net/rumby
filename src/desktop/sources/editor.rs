@@ -73,7 +73,7 @@ impl Sources {
         };
     }
 
-    fn editor_list(&mut self, ui: &mut Ui) {
+    fn editor_list(&mut self, ui: &mut Ui, busy: bool) {
         compact_spacing(ui);
         ui.label(RichText::new(tr("Sources")).size(19.).strong());
         ui.menu_button(tr("+ Ajouter une source"), |ui| {
@@ -103,9 +103,7 @@ impl Sources {
         });
         if ui
             .add_enabled(
-                !self.collections.values().any(|c| c.loading)
-                    && self.active_configs().next().is_some()
-                    && self.draft == self.configs,
+                !busy && self.active_configs().next().is_some() && self.draft == self.configs,
                 Button::new(tr("Actualiser les catalogues")),
             )
             .clicked()
@@ -361,12 +359,12 @@ impl Desktop {
             .frame(surface(colors.panel, 10))
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.sources.editor.picker.is_none(), |ui| {
-                    self.sources.editor_list(ui)
+                    let busy = self.sync_busy();
+                    self.sources.editor_list(ui, busy)
                 });
             });
         if std::mem::take(&mut self.sources.editor.refresh) {
-            self.sync_sources(&ctx, true);
-            self.start_sync(&ctx);
+            self.refresh_sources(&ctx);
         }
         let selected = self.sources.editor.selected;
         egui::CentralPanel::default()
@@ -393,6 +391,7 @@ impl Desktop {
     }
 
     fn edit_config(&mut self, ui: &mut Ui, i: usize, ctx: &Context) {
+        let busy = self.sync_busy();
         let s = &mut self.sources;
         let Some(c) = s.draft.get_mut(i) else {
             return;
@@ -416,7 +415,9 @@ impl Desktop {
         let changed = s.draft != s.configs;
         let mut action = None;
         if config.enabled && config.kind == Kind::Folder {
-            action = folder_panel(ui, collection, changed, &mut s.editor.contact);
+            ui.add_enabled_ui(!busy || collection.is_some_and(|c| c.loading), |ui| {
+                action = folder_panel(ui, collection, changed, &mut s.editor.contact);
+            });
         }
         if let Some(error) = s
             .editor
@@ -461,11 +462,14 @@ impl Desktop {
                 {
                     ui.spinner();
                 } else if ui
-                    .button(if changed {
-                        tr("Enregistrer et choisir les dossiers")
-                    } else {
-                        tr("Choisir les dossiers")
-                    })
+                    .add_enabled(
+                        !busy,
+                        Button::new(if changed {
+                            tr("Enregistrer et choisir les dossiers")
+                        } else {
+                            tr("Choisir les dossiers")
+                        }),
+                    )
                     .clicked()
                     && (!changed || self.save_settings(ctx))
                 {
@@ -558,7 +562,7 @@ mod tests {
         let ctx = Context::default();
         let mut sources = Sources::default();
         sources.begin_edit();
-        let empty = ctx.run_ui(Default::default(), |ui| sources.editor_list(ui));
+        let empty = ctx.run_ui(Default::default(), |ui| sources.editor_list(ui, false));
         for entry in empty.shapes {
             if let egui::Shape::Text(t) = entry.shape {
                 assert!(!t.galley.text().contains("Plex"));

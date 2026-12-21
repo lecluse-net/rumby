@@ -514,6 +514,26 @@ impl Desktop {
                 if ui.button(tr("Réglages")).clicked() {
                     self.open_settings(ctx);
                 }
+                let busy = self.sync_busy();
+                let sync = ui.add_enabled(
+                    !busy && self.sources.active_configs().next().is_some(),
+                    Button::new(tr("Synchro")),
+                );
+                if sync.clicked() {
+                    self.refresh_sources(ctx);
+                }
+                if busy {
+                    let note = self.sync_status();
+                    ui.add(egui::Spinner::new().size(14.0)).on_hover_text(&note);
+                    sync.on_disabled_hover_text(note);
+                } else {
+                    sync.on_hover_text(tr("Actualiser les catalogues"));
+                    let errors = self.sync_errors();
+                    if !errors.is_empty() {
+                        ui.colored_label(palette(ui).warning, tr("À vérifier"))
+                            .on_hover_text(errors);
+                    }
+                }
                 ui.separator();
                 let grid = match (self.tab, self.library_view) {
                     (Tab::Library, LibraryView::Artists) => Some(LibraryView::Artists),

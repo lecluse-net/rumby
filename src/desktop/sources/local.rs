@@ -313,9 +313,15 @@ fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Re
 }
 
 pub(super) enum Mode {
-    Load,
     Scan,
     Online(String),
+}
+
+pub(super) fn cached(cache: &Cache, key: &str) -> Result<Vec<Entry>> {
+    Ok(records(&cache.index()?, key)?
+        .into_iter()
+        .map(Record::entry)
+        .collect())
 }
 
 pub(super) fn run(cache: &Cache, config: &Config, mode: Mode, job: &Job) -> Result<Vec<Entry>> {
@@ -325,15 +331,9 @@ pub(super) fn run(cache: &Cache, config: &Config, mode: Mode, job: &Job) -> Resu
     config.validate()?;
     let db = cache.index()?;
     let key = config.key();
-    let known = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tracks WHERE source=?1)",
-        [&key],
-        |r| r.get::<_, bool>(0),
-    )?;
     match mode {
-        Mode::Load if known => {}
         Mode::Online(contact) => online::enrich(cache, &db, &key, job, &contact)?,
-        _ => scan(cache, &db, &key, Path::new(&config.address), job)?,
+        Mode::Scan => scan(cache, &db, &key, Path::new(&config.address), job)?,
     }
     Ok(records(&db, &key)?.into_iter().map(Record::entry).collect())
 }
@@ -417,7 +417,7 @@ mod tests {
         off.enabled = false;
         assert!(run(&cache, &off, Mode::Scan, &Job::default()).is_err());
         assert_eq!(off.key(), config.key());
-        assert_eq!(run(&cache, &config, Mode::Load, &Job::default())?.len(), 1);
+        assert_eq!(cached(&cache, &config.key())?.len(), 1);
         assert!(cache.load()?.is_some());
         assert_eq!(rows.len(), 1);
         let track = &rows[0].track;
@@ -432,7 +432,7 @@ mod tests {
         state.collections.insert(
             config.key(),
             Collection {
-                rows: run(&cache, &config, Mode::Load, &Job::default())?,
+                rows: cached(&cache, &config.key())?,
                 ..Default::default()
             },
         );
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(fs::read(&path)?, before);
         fs::rename(root.join("Musique"), root.join("Hors ligne"))?;
         assert!(run(&cache, &config, Mode::Scan, &job).is_err());
-        assert_eq!(run(&cache, &config, Mode::Load, &job)?.len(), 1);
+        assert_eq!(cached(&cache, &config.key())?.len(), 1);
         fs::create_dir(root.join("Musique"))?;
         let cancel = Job::default();
         cancel.stop();

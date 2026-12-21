@@ -1,6 +1,6 @@
 # Rumby pour Mac
 
-Le DMG universel de Rumby 1.0.0 contient une application pour Intel et Apple Silicon à partir de macOS 12. Ouvre le DMG, glisse Rumby dans Applications et installe FFmpeg et FFprobe avec `brew install ffmpeg`. La séparation vocale nécessite également ONNX Runtime. L’application est signée localement et sans notarisation Apple. La lecture audio et l’ouverture de la fenêtre restent à valider sur un Mac.
+Le DMG universel de Rumby 1.0.1 contient une application pour Intel et Apple Silicon à partir de macOS 12. Ouvre le DMG, glisse Rumby dans Applications et installe FFmpeg et FFprobe avec `brew install ffmpeg`. La séparation vocale nécessite également ONNX Runtime. L’application est signée localement et sans notarisation Apple. La lecture audio et l’ouverture de la fenêtre restent à valider sur un Mac.
 
 ## Créer le DMG
 
