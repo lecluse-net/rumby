@@ -44,12 +44,12 @@ Dans **Playlists**, crée une playlist locale. Dans la bibliothèque, utilise le
 
 ## Installer Rumby
 
-- **macOS 12 ou ultérieur · Intel et Apple Silicon** — ouvre `Rumby-1.0.1-macos-universal.dmg` et glisse Rumby dans Applications. Installe FFmpeg et FFprobe avec `brew install ffmpeg` avant la première lecture. L’application utilise Core Audio et porte une signature ad hoc sans notarisation Apple. [Installation et compilation sur Mac](packaging/macos/README.md).
-- **Windows 10 ou 11 x64** — ouvre `Rumby-1.0.1-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
-- **Debian 13 amd64** — installe le paquet `rumby_1.0.1-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
+- **macOS 12 ou ultérieur · Intel et Apple Silicon** — ouvre `Rumby-1.0.2-macos-universal.dmg` et glisse Rumby dans Applications. Installe FFmpeg et FFprobe avec `brew install ffmpeg` avant la première lecture. L’application utilise Core Audio et porte une signature ad hoc sans notarisation Apple. [Installation et compilation sur Mac](packaging/macos/README.md).
+- **Windows 10 ou 11 x64** — ouvre `Rumby-1.0.2-windows-x64-setup.exe`. L’installateur ajoute Rumby au menu Démarrer pour ton compte et inclut FFmpeg et FFprobe. L’installateur est fourni sans signature Authenticode.
+- **Debian 13 amd64** — installe le paquet `rumby_1.0.2-1_amd64.deb`. Il ajoute Rumby au menu des applications et déclare ses dépendances PipeWire, FFmpeg et KDE.
 
 ```bash
-sudo apt install ./dist/1.0.1/rumby_1.0.1-1_amd64.deb
+sudo apt install ./dist/1.0.2/rumby_1.0.2-1_amd64.deb
 ```
 
 ### Sortie audio sous Windows
@@ -195,6 +195,6 @@ Dans le panneau **Paroles**, clique sur **Instrumental** pour retirer le chant d
 
 Sous Windows, si le chargement du moteur échoue, installe le [redistribuable Microsoft Visual C++ x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
-Le calcul utilise le processeur et nécessite ONNX Runtime 1.22 ou ultérieur, inclus dans les paquets Debian et Windows 1.0.1. Pour une compilation locale, installe la bibliothèque séparément. Si nécessaire, définis `ORT_DYLIB_PATH` avec le chemin absolu de la bibliothèque partagée (`libonnxruntime.so` ou `onnxruntime.dll`) avant de lancer Rumby. Au premier usage, Rumby télécharge [UVR-MDX-NET-Inst_HQ_3](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx) avec curl et vérifie son SHA-256. La séparation reste locale.
+Le calcul utilise le processeur et nécessite ONNX Runtime 1.22 ou ultérieur, inclus dans les paquets Debian et Windows 1.0.2. Pour une compilation locale, installe la bibliothèque séparément. Si nécessaire, définis `ORT_DYLIB_PATH` avec le chemin absolu de la bibliothèque partagée (`libonnxruntime.so` ou `onnxruntime.dll`) avant de lancer Rumby. Au premier usage, Rumby télécharge [UVR-MDX-NET-Inst_HQ_3](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx) avec curl et vérifie son SHA-256. La séparation reste locale.
 
 Les accompagnements sont réutilisés à la prochaine activation. Ils restent sur disque sans limite automatique. Pour libérer de l’espace, supprime les fichiers FLAC du dossier `$XDG_CACHE_HOME/rumby/instrumental` (par défaut `~/.cache/rumby/instrumental`) ou `%LOCALAPPDATA%\rumby\instrumental` sous Windows. Les originaux restent intacts.
