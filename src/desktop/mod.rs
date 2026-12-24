@@ -25,6 +25,7 @@ mod media_keys;
 mod meters;
 mod playback;
 mod playlist_edit;
+mod playlist_file;
 mod preferences;
 mod session;
 mod shuffle;
@@ -291,6 +292,10 @@ enum Message {
     Connection(u64, std::result::Result<Server, String>),
     Folders(u64, std::result::Result<Vec<Folder>, String>),
     PlaylistEdited(playlist_edit::Completed),
+    PlaylistFile(
+        Option<String>,
+        std::result::Result<Option<playlist_file::Outcome>, String>,
+    ),
     Cached(Cache, std::result::Result<Option<Catalog>, String>),
     Catalog(u64, Arc<Catalog>),
     SyncProgress(u64, String),
@@ -440,7 +445,6 @@ struct Desktop {
     artwork_version: u64,
     lyrics: Vec<Lyric>,
     loading_details: bool,
-    follow_lyrics: bool,
     lyric_line: Option<usize>,
     instrumental: instrumental::Mode,
     karaoke: karaoke::Karaoke,
@@ -570,7 +574,6 @@ impl Desktop {
             artwork_version: 0,
             lyrics: Vec::new(),
             loading_details: false,
-            follow_lyrics: true,
             lyric_line: None,
             instrumental: instrumental::Mode::Original,
             karaoke: karaoke::Karaoke::default(),
@@ -739,10 +742,10 @@ impl Desktop {
                     items,
                 })
             } else {
-                let server = server.unwrap();
+                let server = server.as_ref().unwrap();
                 let playlists = matches!(query, Query::Playlists | Query::Playlist(_));
                 if playlists || matches!(query, Query::Albums(Some(_))) || all_tracks {
-                    catalog::all(&server, query, &AtomicBool::new(false), |_, _| {}).map(
+                    catalog::all(server, query, &AtomicBool::new(false), |_, _| {}).map(
                         |mut items| {
                             if playlists && let Some(catalog) = &catalog {
                                 catalog.enrich_playlist(&mut items);
@@ -758,7 +761,16 @@ impl Desktop {
                 }
             };
             let result = result
-                .map(|page| ListingPage::new(slot, page, quality))
+                .map(|mut page| {
+                    if slot == Slot::Playlists
+                        && refresh_playlist
+                        && server.is_some()
+                        && let Some(catalog) = &catalog
+                    {
+                        catalog.include_other_playlists(&mut page);
+                    }
+                    ListingPage::new(slot, page, quality)
+                })
                 .map_err(|err| err.to_string());
             Message::Page(slot, version, result)
         });
@@ -2143,6 +2155,11 @@ impl Desktop {
             Message::Mcp(call) => self.handle_mcp(call, ctx),
             Message::McpCompleted(completed) => self.finish_mcp(*completed, ctx),
             Message::PlaylistEdited(completed) => self.finish_playlist_edit(completed, ctx),
+            Message::PlaylistFile(account, result) => {
+                if account == self.emby_account {
+                    self.finish_playlist_file(result, ctx);
+                }
+            }
             Message::McpExport(result) => {
                 self.mcp_export = match result {
                     Ok(Some(path)) => mcp_export::Status::Saved(path),

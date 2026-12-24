@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use crate::Result;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub use kde::{open_audio, save};
+pub use kde::{open_audio, open_playlist, save};
 #[cfg(windows)]
-pub use windows::{open_audio, save};
+pub use windows::{open_audio, open_playlist, save};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod kde {
@@ -43,6 +43,25 @@ mod kde {
             .collect())
     }
 
+    pub fn open_playlist() -> Result<Option<PathBuf>> {
+        let output = Command::new("kdialog")
+            .args([
+                "--title",
+                tr("Importer un M3U…"),
+                "--getopenfilename",
+                "",
+                "*.m3u *.m3u8|M3U (*.m3u *.m3u8)",
+            ])
+            .env_remove("EMBY_TOKEN")
+            .output();
+        Ok(checked(output)?.map(single_path))
+    }
+
+    fn single_path(bytes: Vec<u8>) -> PathBuf {
+        let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        PathBuf::from(OsString::from_vec(path.to_vec()))
+    }
+
     pub fn save(title: &str, filename: &str, extension: &str) -> Result<Option<PathBuf>> {
         let initial = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -54,15 +73,12 @@ mod kde {
             .arg(format!("*.{extension}|{extension} (*.{extension})"))
             .env_remove("EMBY_TOKEN")
             .output();
-        Ok(checked(output)?.map(|bytes| {
-            let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-            PathBuf::from(OsString::from_vec(path.to_vec()))
-        }))
+        Ok(checked(output)?.map(single_path))
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{choose_directory, open_audio, save};
+pub use macos::{choose_directory, open_audio, open_playlist, save};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -78,6 +94,9 @@ mod macos {
             switch (args[0]) {
                 case "open":
                     paths = app.chooseFile({multipleSelectionsAllowed:true, withPrompt:args[1]});
+                    break;
+                case "playlist":
+                    paths = [app.chooseFile({withPrompt:args[1]})];
                     break;
                 case "save":
                     paths = [app.chooseFileName({withPrompt:args[1], defaultName:args[2]})];
@@ -109,6 +128,10 @@ mod macos {
         pick(&["open", tr("Ouvrir des fichiers audio")])
     }
 
+    pub fn open_playlist() -> Result<Option<PathBuf>> {
+        Ok(pick(&["playlist", tr("Importer un M3U…")])?.pop())
+    }
+
     pub fn save(title: &str, filename: &str, _: &str) -> Result<Option<PathBuf>> {
         Ok(pick(&["save", title, filename])?.pop())
     }
@@ -132,6 +155,10 @@ mod windows {
         dialog(tr("Ouvrir des fichiers audio"), "", "", false)
     }
 
+    pub fn open_playlist() -> Result<Option<PathBuf>> {
+        Ok(dialog(tr("Importer un M3U…"), "", "m3u", false)?.pop())
+    }
+
     pub fn save(title: &str, filename: &str, extension: &str) -> Result<Option<PathBuf>> {
         Ok(dialog(title, filename, extension, true)?.into_iter().next())
     }
@@ -141,6 +168,8 @@ mod windows {
         let extension_wide: Vec<_> = extension.encode_utf16().chain([0]).collect();
         let filter: Vec<_> = if save {
             format!("{extension}\0*.{extension}\0\0")
+        } else if extension == "m3u" {
+            "M3U\0*.m3u;*.m3u8\0\0".into()
         } else {
             format!("{}\0*.*\0\0", tr("Tous les fichiers"))
         }
@@ -163,8 +192,10 @@ mod windows {
                 | OFN_HIDEREADONLY
                 | if save {
                     OFN_OVERWRITEPROMPT
-                } else {
+                } else if extension.is_empty() {
                     OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST
+                } else {
+                    OFN_FILEMUSTEXIST
                 },
             ..Default::default()
         };

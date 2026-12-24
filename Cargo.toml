@@ -19,9 +19,10 @@ opt-level = 3
 opt-level = 3
 
 [features]
-desktop = ["dep:id3", "dep:ogg", "dep:ort", "dep:rustfft", "dep:eframe", "dep:image", "dep:libc", "dep:serde", "dep:serde_json", "dep:url", "dep:rusqlite", "dep:sha2", "dep:tokio", "dep:base64", "dep:mpris-server", "dep:objc2-core-audio", "dep:raw-window-handle", "dep:windows"]
+desktop = ["dep:id3", "dep:ogg", "dep:ort", "dep:rustfft", "dep:eframe", "dep:vello_cpu", "dep:image", "dep:libc", "dep:serde", "dep:serde_json", "dep:url", "dep:rusqlite", "dep:sha2", "dep:tokio", "dep:base64", "dep:mpris-server", "dep:objc2-core-audio", "dep:raw-window-handle", "dep:windows"]
 
 [dependencies]
+vello_cpu = { version = "0.0.6", optional = true, default-features = false, features = ["std", "u8_pipeline"] }
 getrandom = "0.4"
 eframe = { version = "0.34.3", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }

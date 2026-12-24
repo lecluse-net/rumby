@@ -33,6 +33,7 @@ type Reading = ([f32; 8], Instant);
 pub(super) struct Lights {
     pub drive: f32,
     pub bpm: f32,
+    pub kick_bpm: Option<f32>,
     pub pulse: f32,
     pub sparkle: f32,
     pub bass: [f32; 2],
@@ -46,6 +47,7 @@ pub(super) struct Rhythm {
     variation: f32,
     cooldown: u8,
     since_hit: u32,
+    intervals: [u32; 3],
     heard_hit: bool,
     cadence: f32,
     lights: Lights,
@@ -79,6 +81,16 @@ impl Rhythm {
             0.0
         };
         if hit && self.since_hit >= 22 {
+            // Only a regular bass pattern may override the tagged tempo
+            // for the dancers. Measure intervals on the PCM clock.
+            if self.heard_hit {
+                self.intervals.rotate_left(1);
+                self.intervals[2] = self.since_hit;
+                let shortest = *self.intervals.iter().min().unwrap();
+                let longest = *self.intervals.iter().max().unwrap();
+                light.kick_bpm = (shortest >= 32 && longest <= 100 && longest - shortest <= 3)
+                    .then(|| 18_000. / self.intervals.iter().sum::<u32>() as f32);
+            }
             if self.heard_hit && (25..=120).contains(&self.since_hit) {
                 let bpm = 6000.0 / self.since_hit as f32;
                 light.bpm = if light.bpm == 0.0 {
@@ -94,6 +106,8 @@ impl Rhythm {
         }
         if self.since_hit > 160 {
             light.bpm = 0.0;
+            light.kick_bpm = None;
+            self.intervals = [0; 3];
             self.heard_hit = false;
         }
         if self.since_hit > 65 {
@@ -188,6 +202,7 @@ impl VuMeters {
         let peaks = if let Some(batch) = self.feed.as_ref().and_then(MeterFeed::take) {
             self.lights.drive = batch.lights.drive;
             self.lights.bpm = batch.lights.bpm;
+            self.lights.kick_bpm = batch.lights.kick_bpm;
             self.target = Some(batch.latest);
             batch.peaks.map(|(peak, time)| {
                 if now.saturating_duration_since(time) < PEAK_MAX_AGE {
@@ -249,10 +264,14 @@ impl VuMeters {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn refresh(&mut self, ctx: &eframe::egui::Context) {
         if let Some(delay) = self.animate(Instant::now()) {
-            ui.ctx().request_repaint_after(delay);
+            ctx.request_repaint_after(delay);
         }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.refresh(ui.ctx());
         left_meter(ui, self.needles[0]);
         right_meter(ui, self.needles[1]);
     }
@@ -406,6 +425,23 @@ mod tests {
     use crate::desktop::appearance::{SystemPalettes, Theme, apply};
 
     #[test]
+    fn stage_receives_kicks_without_drawing_the_player_strip() {
+        let ctx = eframe::egui::Context::default();
+        let mut meters = VuMeters::default();
+        let feed = meters.start();
+        let lights = Lights {
+            pulse: 1.,
+            bpm: 132.,
+            ..Default::default()
+        };
+        feed.report_audio([-8., -16.], lights, Instant::now());
+        meters.refresh(&ctx);
+        assert_eq!(meters.levels(), [0.8, 0.6]);
+        assert_eq!(meters.lights.pulse, 1.);
+        assert_eq!(meters.lights.bpm, 132.);
+    }
+
+    #[test]
     fn resolves_double_kicks_over_loud_bass_without_retriggering_on_sustain() {
         let mut rhythm = Rhythm::default();
         let mut hits = Vec::new();
@@ -427,6 +463,26 @@ mod tests {
             let level = 0.4 + 0.012 * (tick as f32 * 0.7).sin();
             assert_eq!(rhythm.update(level, 0.3).pulse, 0.);
         }
+    }
+
+    #[test]
+    fn only_regular_bass_attacks_set_the_dance_tempo() {
+        let mut rhythm = Rhythm::default();
+        for _ in 0..30 {
+            assert_eq!(rhythm.update(0., 0.8).pulse, 0.);
+        }
+        for tick in 0..250 {
+            let treble = if tick % 13 < 3 { 0.5 } else { 0. };
+            let bass = if tick % 50 < 5 { 0.05 } else { 0.004 };
+            let lights = rhythm.update(bass, treble);
+            assert_eq!(lights.pulse > 0., tick % 50 == 0);
+            assert_eq!(lights.kick_bpm, (tick >= 150).then_some(120.));
+        }
+        for _ in 0..170 {
+            let lights = rhythm.update(0.004, 0.8);
+            assert_eq!(lights.pulse, 0.);
+        }
+        assert_eq!(rhythm.lights.kick_bpm, None);
     }
 
     #[test]

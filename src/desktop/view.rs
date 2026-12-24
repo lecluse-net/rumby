@@ -14,6 +14,7 @@ use super::filters::{Filter, PlaylistFilters, QualityFilter};
 use super::library::{Artwork, Item, Track, TrackSource};
 use super::mcp_export::{Kind as McpExport, Status as McpExportStatus};
 use super::playlist_edit::{Action as MediaChoice, Dialog, Edit, Media};
+use super::playlist_file::{Destination, Transfer};
 use super::preferences::NavigationSection;
 use super::{Desktop, LibraryView, Listing, RepeatMode, SettingsPage, Slot, Tab, khz};
 
@@ -187,6 +188,65 @@ pub(super) fn direct_edit(ui: &mut Ui, edit: TextEdit<'_>, width: f32) -> egui::
         ui.ctx().output_mut(|output| output.ime = None);
     }
     response
+}
+
+fn transfer_dialog(
+    ui: &mut Ui,
+    transfer: &mut Transfer,
+    server_name: Option<&str>,
+    sources: &super::sources::Sources,
+    connected: bool,
+    cancel: &mut bool,
+) -> Option<Destination> {
+    let title = if transfer.import {
+        tr("Importer un M3U…")
+    } else {
+        tr("Copier sur Emby…")
+    };
+    ui.label(RichText::new(title).strong());
+    if let Some(name) = server_name {
+        ui.label(name);
+    }
+    let visible = transfer.ids.len();
+    let total = transfer.total;
+    ui.label(msg!("{visible} sur {total} titres", [visible, total]));
+    if transfer.unique != visible {
+        ui.label(msg!("Titres distincts sur Emby · {}", [], transfer.unique));
+    }
+    direct_edit(
+        ui,
+        TextEdit::singleline(&mut transfer.name)
+            .id(egui::Id::new("rumby-playlist-name"))
+            .hint_text(tr("Nom de la playlist")),
+        320.0,
+    );
+    let valid = visible > 0 && super::playlist_edit::playlist_name(&transfer.name).is_ok();
+    let exists = transfer.import
+        && sources
+            .mix_len(&format!("mix:{}", transfer.name.trim()))
+            .is_some();
+    if visible == 0 {
+        ui.label(tr("Aucun titre trouvé dans le catalogue Emby actif."));
+    } else if exists {
+        ui.label(tr("Cette playlist locale existe déjà."));
+    }
+    ui.horizontal_wrapped(|ui| {
+        *cancel = ui.button(tr("Annuler")).clicked();
+        if transfer.import
+            && ui
+                .add_enabled(
+                    valid && !exists && sources.mix_error.is_none(),
+                    Button::new(tr("Créer en local")),
+                )
+                .clicked()
+        {
+            return Some(Destination::Local);
+        }
+        ui.add_enabled(valid && connected, accent(ui, tr("Créer sur Emby")))
+            .clicked()
+            .then_some(Destination::Emby)
+    })
+    .inner
 }
 
 fn search_field(
@@ -418,6 +478,18 @@ impl Desktop {
         }
         if self.interface.mini_player {
             self.mini_player(ui);
+            return;
+        }
+        // A fullscreen stage covers the player. Avoid drawing the entire
+        // library and its covers underneath it, especially on UHD displays.
+        if self.karaoke.open
+            && !self.interface.karaoke.detached
+            && self.info_page.is_none()
+            && self.playlist_dialog.is_none()
+            && ctx.input(|i| i.viewport().fullscreen == Some(true))
+        {
+            self.show_karaoke(&ctx);
+            self.update_selection(&ctx);
             return;
         }
         Panel::top("toolbar")
@@ -2028,7 +2100,6 @@ impl Desktop {
 
     fn playing_lyrics(&mut self, ui: &mut Ui) {
         let colors = palette(ui);
-        let timed = self.lyrics.first().is_some_and(|line| line.time.is_some());
         ui.label(RichText::new(tr("Paroles")).strong());
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -2040,9 +2111,6 @@ impl Desktop {
             }
             self.instrumental_button(ui);
         });
-        if timed {
-            ui.checkbox(&mut self.follow_lyrics, tr("Suivre"));
-        }
         if self.loading_details {
             ui.spinner();
             return;
@@ -2065,7 +2133,7 @@ impl Desktop {
                         muted(ui, &lyric.text)
                     };
                     let line = ui.label(text);
-                    if self.follow_lyrics && Some(index) == active && active != self.lyric_line {
+                    if Some(index) == active && active != self.lyric_line {
                         line.scroll_to_me(Some(Align::Center));
                     }
                 }
@@ -2324,6 +2392,41 @@ impl Desktop {
     }
 
     fn playlist_controls(&mut self, ui: &mut Ui) {
+        if self.emby_account.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                let ready = self.catalog.is_some() && !self.playlist_busy;
+                if ui
+                    .add_enabled(ready, Button::new(tr("Importer un M3U…")))
+                    .clicked()
+                {
+                    self.import_m3u(ui.ctx());
+                }
+                if let Some(playlist) = &self.playlist
+                    && !playlist.id.starts_with("server:")
+                {
+                    let local =
+                        playlist.id.starts_with("mix:") || super::listening::personal(&playlist.id);
+                    let listing = self.listing(Slot::PlaylistTracks);
+                    let loaded = ready && !listing.loading && !listing.items.is_empty();
+                    if ui
+                        .add_enabled(loaded, Button::new(tr("Exporter en M3U…")))
+                        .clicked()
+                    {
+                        self.export_m3u(ui.ctx());
+                    }
+                    if local
+                        && ui
+                            .add_enabled(
+                                loaded && self.server.is_some(),
+                                Button::new(tr("Copier sur Emby…")),
+                            )
+                            .clicked()
+                    {
+                        self.copy_playlist(ui.ctx());
+                    }
+                }
+            });
+        }
         if let Some(error) = &self.sources.mix_error {
             ui.label(error);
         } else {
@@ -2434,9 +2537,22 @@ impl Desktop {
             return;
         };
         let mut edit = None;
+        let mut destination = None;
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("edit-emby-playlist")).show(ctx, |ui| {
             let (title, label) = match dialog {
+                Dialog::Transfer(transfer) => {
+                    let source = self.sources.library_config(self.emby_account.as_deref());
+                    destination = transfer_dialog(
+                        ui,
+                        transfer,
+                        source.map(|s| s.name.as_str()),
+                        &self.sources,
+                        self.server.is_some(),
+                        &mut cancel,
+                    );
+                    return;
+                }
                 Dialog::Create { .. } => (tr("Créer une playlist"), tr("Créer")),
                 Dialog::Rename { .. } => (tr("Renommer la playlist"), tr("Renommer")),
                 Dialog::Delete { .. } => (tr("Supprimer cette playlist ?"), tr("Supprimer")),
@@ -2444,6 +2560,7 @@ impl Desktop {
             ui.label(RichText::new(title).strong());
             let mut submit = false;
             let valid = match dialog {
+                Dialog::Transfer(_) => unreachable!(),
                 Dialog::Create { name, .. } | Dialog::Rename { name, .. } => {
                     let field = direct_edit(
                         ui,
@@ -2467,6 +2584,7 @@ impl Desktop {
                 cancel = ui.button(tr("Annuler")).clicked();
                 if ui.add_enabled(valid, accent(ui, label)).clicked() || (valid && submit) {
                     edit = Some(match dialog {
+                        Dialog::Transfer(_) => unreachable!(),
                         Dialog::Create { name, tracks } => Edit::Create { name: name.clone(), tracks: std::mem::take(tracks) },
                         Dialog::Rename { id, name } => Edit::Rename { id: id.clone(), name: name.clone() },
                         Dialog::Delete { id, .. } => Edit::Delete(id.clone()),
@@ -2474,7 +2592,11 @@ impl Desktop {
                 }
             });
         });
-        if cancel || response.should_close() || edit.is_some() {
+        if let Some(destination) = destination {
+            if let Some(Dialog::Transfer(transfer)) = self.playlist_dialog.take() {
+                self.create_from_transfer(transfer, destination, ctx);
+            }
+        } else if cancel || response.should_close() || edit.is_some() {
             self.playlist_dialog = None;
         }
         if let Some(edit) = edit {
@@ -4455,6 +4577,85 @@ mod tests {
         };
         render(vec![egui::Event::PointerMoved(position), button(true)]);
         assert!(render(vec![button(false)]).1);
+    }
+
+    #[test]
+    fn m3u_import_previews_counts_and_requires_an_explicit_destination() {
+        let ctx = Context::default();
+        theme(&ctx);
+        let sources = crate::desktop::sources::Sources::default();
+        let mut transfer = Transfer {
+            name: "Trajet".into(),
+            ids: vec!["1".into(), "1".into()],
+            total: 3,
+            unique: 1,
+            import: true,
+        };
+        let mut render = |events, connected| {
+            let mut action = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(480.);
+                    action = transfer_dialog(
+                        ui,
+                        &mut transfer,
+                        Some("Maison"),
+                        &sources,
+                        connected,
+                        &mut false,
+                    );
+                },
+            );
+            (out, action)
+        };
+        let (output, action) = render(vec![], true);
+        assert!(action.is_none());
+        let position = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.text() == label
+                    {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap()
+        };
+        position("2 sur 3 titres");
+        position("Titres distincts sur Emby · 1");
+        let mut click = |label, connected| {
+            // egui uses the previous frame for hit testing after a connection change.
+            render(vec![], connected);
+            let pos = position(label);
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            render(
+                vec![egui::Event::PointerMoved(pos), pointer(true)],
+                connected,
+            );
+            render(vec![pointer(false)], connected).1
+        };
+        assert!(click("Créer sur Emby", false).is_none());
+        assert!(matches!(
+            click("Créer en local", false),
+            Some(Destination::Local)
+        ));
+        assert!(matches!(
+            click("Créer sur Emby", true),
+            Some(Destination::Emby)
+        ));
     }
 
     #[test]

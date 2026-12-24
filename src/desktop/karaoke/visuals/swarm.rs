@@ -63,14 +63,32 @@ struct Point {
     z: f32,
 }
 
-impl Point {
-    fn project(self, time: f32) -> (Vec2, f32) {
-        let (sy, cy) = (0.48 * (time * 0.083).sin()).sin_cos();
-        let (sp, cp) = (0.19 * (time * 0.061).cos()).sin_cos();
-        let x = cy * self.xy.x + sy * self.z;
-        let z = cy * self.z - sy * self.xy.x;
-        let y = cp * self.xy.y - sp * z;
-        let z = cp * z + sp * self.xy.y;
+struct View {
+    yaw: (f32, f32),
+    pitch: (f32, f32),
+}
+
+impl View {
+    fn at(time: f32) -> Self {
+        // Cross the front halfway through each hold. Reverse gently during
+        // the next flight, without resetting the camera between figures.
+        let middle = (TRANSIT + FIGURE_SECONDS) * 0.5;
+        let phase = (time - middle) * TAU / (2.0 * FIGURE_SECONDS);
+        let yaw = 0.76 * phase.sin() + 0.065 * (3.0 * phase).sin();
+        let pitch = 0.25 * (2.0 * phase + 0.45).sin();
+        Self {
+            yaw: yaw.sin_cos(),
+            pitch: pitch.sin_cos(),
+        }
+    }
+
+    fn project(&self, point: Point) -> (Vec2, f32) {
+        let (sy, cy) = self.yaw;
+        let (sp, cp) = self.pitch;
+        let x = cy * point.xy.x + sy * point.z;
+        let z = cy * point.z - sy * point.xy.x;
+        let y = cp * point.xy.y - sp * z;
+        let z = cp * z + sp * point.xy.y;
         let scale = 2.45 / (2.45 + z);
         (egui::vec2(x, y) * scale, scale)
     }
@@ -320,7 +338,7 @@ fn progress(t: f32) -> f32 {
     }
 }
 
-fn drone(time: f32, i: usize, program: usize) -> (Vec2, f32, Color32, usize) {
+fn drone(time: f32, i: usize, program: usize) -> (Point, Color32, usize) {
     let paths = choreography(program);
     let elapsed = time.max(0.0);
     let step = ((elapsed / FIGURE_SECONDS) as usize).min(FIGURES - 1);
@@ -338,8 +356,7 @@ fn drone(time: f32, i: usize, program: usize) -> (Vec2, f32, Color32, usize) {
         xy: egui::lerp(from.xy..=to.xy, ease) - egui::vec2(0.0, 0.07 * lift),
         z: egui::lerp(from.z..=to.z, ease),
     };
-    let (point, scale) = pos.project(time);
-    (point, scale, color.lerp_to_gamma(next, ease), rank)
+    (pos, color.lerp_to_gamma(next, ease), rank)
 }
 
 // A narrow leading edge followed by a longer, gently fading wake.
@@ -428,8 +445,10 @@ impl Rig<'_> {
     pub(super) fn swarm(&self, mesh: &mut Mesh, gain: f32, levels: [f32; 2]) {
         let scale = (self.sky.height() * 0.83).min(self.axes.x * 0.76);
         let origin = self.sky.center();
+        let view = View::at(self.show.flight);
         let mut lights = std::array::from_fn::<_, COUNT, _>(|i| {
-            let (xy, depth, base, rank) = drone(self.show.flight, i, self.show.program);
+            let (point, base, rank) = drone(self.show.flight, i, self.show.program);
+            let (xy, depth) = view.project(point);
             let level = stereo_level(xy.x, levels);
             let led = illuminate(xy, base, rank, self.show, self.lights, level);
             let pos = origin + xy * scale;
@@ -471,26 +490,43 @@ mod tests {
     #[test]
     fn slow_flight_keeps_depth_and_holds_each_figure() {
         for program in 0..PROGRAMS {
-            let drone = |time, i| drone(time, i, program);
+            let projected = |time, i| View::at(time).project(drone(time, i, program).0);
             for step in 0..FIGURES {
                 let time = step as f32 * FIGURE_SECONDS;
                 let mut near = 0.0_f32;
                 let mut far = f32::INFINITY;
                 for i in 0..COUNT {
-                    let (p, z, _, _) = drone(time + 20.0, i);
+                    let (p, z) = projected(time + 20.0, i);
                     near = near.max(z);
                     far = far.min(z);
                     assert!(p.is_finite() && z > 0.0);
-                    assert!((p - drone(time + 21.0, i).0).length() < 0.055);
-                    let mut last = drone(time, i).0;
-                    for tick in 1..=68 {
-                        let pos = drone(time + tick as f32 * 0.25, i).0;
+                    let held = drone(time + 20.0, i, program).0;
+                    let later = drone(time + 29.0, i, program).0;
+                    assert_eq!((held.xy, held.z), (later.xy, later.z));
+                    let mut last = projected(time, i).0;
+                    for tick in 1..=120 {
+                        let pos = projected(time + tick as f32 * 0.25, i).0;
                         assert!((pos - last).length() < 0.045);
                         last = pos;
                     }
                 }
                 assert!(near - far > 0.04);
             }
+        }
+    }
+
+    #[test]
+    fn each_held_figure_turns_slowly_from_one_side_to_the_other() {
+        let edge = Point {
+            xy: egui::vec2(0.6, 0.0),
+            z: 0.0,
+        };
+        for step in 0..FIGURES {
+            let start = step as f32 * FIGURE_SECONDS;
+            let depth = |age| View::at(start + age).project(edge).1;
+            let direction = if step % 2 == 0 { 1.0 } else { -1.0 };
+            assert!((depth(29.0) - depth(17.0)) * direction > 0.2);
+            assert!((depth(22.5) - 1.0).abs() < 1e-5);
         }
     }
 

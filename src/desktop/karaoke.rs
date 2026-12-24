@@ -189,6 +189,12 @@ impl Desktop {
             .pending_seek
             .unwrap_or_else(|| self.playback.position())
             .max(0.0);
+        // The player strip normally consumes the audio feed. A fullscreen
+        // stage skips that strip and a detached stage has its own frame clock.
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if fullscreen || self.interface.karaoke.detached {
+            self.playback.meters.refresh(ctx);
+        }
         let levels = self.playback.meters.levels();
         let configured = self.interface.karaoke;
         let settings = self.karaoke.effective_settings(configured);
@@ -231,7 +237,6 @@ impl Desktop {
             entry: entry_signal(&self.lyrics, position),
         };
         let cue = cue(&self.lyrics, position, self.playback.duration);
-        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
         if self.playback.playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -333,6 +338,10 @@ fn overlay(
     let id = Id::new("rumby-karaoke");
     let fill_window = fullscreen || ctx.viewport_id() == super::windows::stage_id();
     let (frame, backdrop, scale) = if fill_window {
+        // The modal may be invisible on its first sizing pass. Cover the
+        // viewport independently, including letterboxing and resize frames.
+        ctx.layer_painter(egui::LayerId::background())
+            .rect_filled(screen, 0.0, Color32::BLACK);
         (Frame::NONE, Color32::BLACK, 1.0)
     } else {
         (Frame::popup(&style), Color32::from_black_alpha(112), 0.88)
@@ -885,6 +894,26 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_has_an_opaque_base_even_on_the_first_uhd_frame() {
+        let ctx = Context::default();
+        for size in [[3840., 2160.], [1920., 1080.], [3840., 2160.]] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size.into());
+            let frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |_| {
+                    test_overlay(&ctx, "Titre", true, Stage::default(), |_| {});
+                },
+            );
+            assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
+                Shape::Rect(r) if r.rect == screen && r.fill == Color32::BLACK
+                    && s.clip_rect.contains_rect(screen))));
+        }
+    }
+
+    #[test]
     fn stage_fits_the_viewport_and_restores_the_window_frame() {
         let ctx = Context::default();
         for (fullscreen, width, height) in [
@@ -1433,15 +1462,32 @@ mod tests {
             .iter()
             .filter(|shape| matches!(shape.shape, Shape::Mesh(_)))
             .collect();
-        // Backdrop, foreground lights and two analog meter faces.
-        assert_eq!(meshes.len(), 4);
+        // Backdrop, foreground lights, persistent crowd and two analog meters.
+        assert_eq!(meshes.len(), 5);
         let fill_bounds = pane.rect.shrink(pane.stroke.width);
         let stage = Rect::from_center_size(window.center(), stage_size(window.size()) * 0.88);
         assert!(stage.center().distance(fill_bounds.center()) < 1.);
         assert!((stage.size() - fill_bounds.size()).length() < 1.);
-        assert_eq!(meshes.iter().filter(|shape| matches!(
-            &shape.shape, Shape::Mesh(mesh) if mesh.vertices.len() > 30 && shape.clip_rect == stage
-        )).count(), 2);
+        assert_eq!(
+            meshes
+                .iter()
+                .filter(|shape| matches!(
+                    &shape.shape, Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default()
+                        && mesh.vertices.len() > 30 && shape.clip_rect == stage
+                ))
+                .count(),
+            2
+        );
+        assert_eq!(
+            meshes
+                .iter()
+                .filter(|shape| matches!(
+                    &shape.shape, Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default()
+                        && shape.clip_rect == stage
+                ))
+                .count(),
+            1
+        );
 
         frame(Some(27), Some(27), vec![]);
         let last = frame(Some(27), None, vec![]);

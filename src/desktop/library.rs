@@ -656,7 +656,7 @@ impl Server {
                 }
                 let audio_fields = "Container,AudioCodec,Bitrate,MediaStreams,Size";
                 let fields = if catalog {
-                    format!("Genres,ArtistItems,ProductionYear,PremiereDate,{audio_fields}")
+                    format!("Path,Genres,ArtistItems,ProductionYear,PremiereDate,{audio_fields}")
                 } else {
                     audio_fields.into()
                 };
@@ -681,7 +681,7 @@ impl Server {
                 params.retain(|(name, _)| *name != "SortBy");
                 params.push((
                     "Fields",
-                    "Genres,ArtistItems,ProductionYear,PremiereDate".into(),
+                    "Path,Genres,ArtistItems,ProductionYear,PremiereDate".into(),
                 ));
                 format!("/Playlists/{id}/Items")
             }

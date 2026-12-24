@@ -3,6 +3,9 @@ mod atmosphere;
 mod backdrop;
 use super::ambience::{self, Mode, Settings, Theme};
 mod cathedral;
+mod club;
+mod dancers;
+mod festival;
 mod floor;
 mod scenes;
 mod sets;
@@ -147,6 +150,7 @@ pub(super) struct Style {
     rock: bool,
     gothic: bool,
     dance: bool,
+    festival: bool,
     year: Option<u32>,
     bpm: f32,
 }
@@ -177,6 +181,16 @@ impl Style {
             .unwrap_or(lights.bpm);
         let rock = matches!(selection.main, Some(Rock | Metal)) || selection.accent == Some(Rock);
         let gothic = selection.main == Some(Classical);
+        // Trance shares the electro catalogue. Keep its original palette and
+        // scenery, but give it the same stage as techno. Respect manual themes.
+        let festival = selection.main == Some(Techno)
+            || (matches!(settings.mode, Mode::Auto | Mode::Procedural)
+                && matches!(selection.main, Some(Electro | Ambient) | None)
+                && (selection.accent == Some(Techno)
+                    || tags.genre.split(|c: char| !c.is_alphanumeric()).any(|tag| {
+                        let tag = tag.to_ascii_lowercase();
+                        tag.ends_with("trance") || tag.starts_with("trance")
+                    })));
         let dance = match selection.main {
             Some(Disco | Funk | Electro) => true,
             Some(Pop) => bpm >= 105.,
@@ -189,6 +203,7 @@ impl Style {
             rock,
             gothic,
             dance,
+            festival,
             year: tags.year,
             bpm,
         }
@@ -238,17 +253,18 @@ impl Style {
 
     fn gentle(self) -> bool {
         self.settings.gentle
-            || matches!(
-                self.selection.main,
-                Some(
-                    Theme::Folk
-                        | Theme::Ambient
-                        | Theme::Jazz
-                        | Theme::Blues
-                        | Theme::Classical
-                        | Theme::Chanson
+            || !self.festival
+                && matches!(
+                    self.selection.main,
+                    Some(
+                        Theme::Folk
+                            | Theme::Ambient
+                            | Theme::Jazz
+                            | Theme::Blues
+                            | Theme::Classical
+                            | Theme::Chanson
+                    )
                 )
-            )
     }
 
     fn palette(self) -> [Color32; 4] {
@@ -295,11 +311,13 @@ pub(super) struct Show {
     jets: atmosphere::Jets,
     daylight: cathedral::Daylight,
     beats: f32,
+    groove: dancers::Groove,
     dance: f32,
     rock: f32,
     gothic: f32,
     background: Cycle<Background>,
     lighting: Cycle<Lighting>,
+    club_offset: usize,
     spots: Cycle<Spots>,
     motion: f32,
     flight: f32,
@@ -422,6 +440,15 @@ impl Show {
             self.jets.advance(dt, lights.pulse, lights.drive);
         }
         self.beats += speed * dt * bpm / 60.0;
+        if changed {
+            self.groove = Default::default();
+        }
+        self.groove.advance(
+            dt,
+            speed * lights.kick_bpm.unwrap_or(bpm),
+            lights.pulse,
+            lights.bass,
+        );
         self.motion += speed
             * dt
             * (0.45 + lights.drive * 0.85)
@@ -437,6 +464,9 @@ impl Show {
             [Concert, Jets, Aurora]
         };
         let first = self.background.duration == 0.0;
+        if first || changed {
+            self.club_offset = random_index(club::LOOKS);
+        }
         self.background.elapsed += dt;
         if first || changed || self.background.elapsed >= self.background.duration {
             if first {
@@ -578,6 +608,7 @@ fn backdrop_gain(x: f32, instrumental: f32) -> f32 {
 pub(super) fn release(ctx: &egui::Context, viewport: egui::ViewportId) {
     backdrop::release(ctx, viewport);
     atmosphere::release(ctx, viewport);
+    dancers::release(ctx, viewport);
 }
 
 pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Stage) {
@@ -616,6 +647,7 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
     let mut mesh = Mesh::default();
     let mut foreground = Mesh::default();
     let mut cues = Mesh::default();
+    let club = club::Club::new(&stage, bounds);
     for (side, level) in stage.levels.into_iter().enumerate() {
         let sign = if side == 0 { -1.0 } else { 1.0 };
         let tint = stage.show.style.palette()[side];
@@ -643,7 +675,7 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
         };
         let background_start = mesh.vertices.len();
         if !illustrated {
-            rig.set(&mut mesh, gain);
+            rig.set(&mut mesh, gain * (1. - 0.70 * club.focus()));
         }
         let mut swarm = 0.0;
         for (scene, weight) in stage.show.background.layers() {
@@ -703,7 +735,7 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
         // Span both halves after the backdrop, so crossing shafts stay in front.
         if side == 1 && stage.show.rock > 0.001 && !illustrated {
             for sign in [-1., 1.] {
-                Rig { sign, ..rig }.arena(&mut mesh, stage.show.rock);
+                Rig { sign, ..rig }.arena(&mut mesh, stage.show.rock * club.legacy());
             }
         }
         // Fade only the central backdrop. Leave the outer 15% on each side unchanged.
@@ -716,6 +748,7 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
             }
         }
         if !illustrated && !style.gothic {
+            let gain = gain * club.legacy();
             let mut concert = 0.0;
             for (scene, weight) in stage.show.lighting.layers() {
                 if weight <= 0.0 {
@@ -740,7 +773,7 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
                     );
                 }
             }
-            rig.jets(&mut foreground, power);
+            rig.jets(&mut foreground, power * club.legacy());
         }
         if stage.entry > 0.0 {
             let target = center + egui::vec2(sign * axes.x * (0.91 - 0.19 * stage.entry), 0.0);
@@ -756,6 +789,9 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
     }
     let intensity = f32::from(style.settings.intensity.min(100)) / 100.;
     let power = intensity * stage.show.envelope.unwrap_or(1.);
+    if club.active() && power > 0. {
+        club.paint(&mut foreground);
+    }
     let beams = if style.gentle() { 0.32 } else { 1. };
     for (layer, gain) in [(&mut mesh, power), (&mut foreground, power * beams)] {
         if gain != 1. {
@@ -767,9 +803,15 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
     if !mesh.is_empty() {
         painter.add(Shape::mesh(mesh));
     }
-    foreground.append(cues);
     if !foreground.is_empty() {
         painter.add(Shape::mesh(foreground));
+    }
+    if club.active() && intensity > 0. {
+        // Energy controls movement. The light envelope must not blink the crowd.
+        club.audience(ui, 0.90 * intensity);
+    }
+    if !cues.is_empty() {
+        painter.add(Shape::mesh(cues));
     }
 }
 
@@ -1327,9 +1369,15 @@ mod tests {
             let out = ctx.run_ui(Default::default(), |ui| {
                 paint_stage(ui, bounds, Palette::RUMBY, stage)
             });
-            let Shape::Mesh(lights) = &out.shapes.last().unwrap().shape else {
-                panic!()
-            };
+            let lights = out
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => Some(m),
+                    _ => None,
+                })
+                .unwrap();
             lights
                 .vertices
                 .iter()

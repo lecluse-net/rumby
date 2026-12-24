@@ -393,6 +393,7 @@ fn preview(ui: &mut Ui, settings: Settings, genre: &str, artist: &str) {
     stage.lights = settings.lights(Lights {
         drive: 0.6,
         bpm: 116.,
+        kick_bpm: None,
         pulse: (-6. * (time as f32 * 116. / 60.).fract()).exp(),
         sparkle: 0.4,
         bass: [0., 2.2].map(|p| 0.48 + 0.38 * (time as f32 * 2.4 + p).sin()),
@@ -400,7 +401,11 @@ fn preview(ui: &mut Ui, settings: Settings, genre: &str, artist: &str) {
     });
     stage.instrumental = 1.;
     stage.levels = [0.78; 2];
-    let style = Style::selected(&MusicTags::default(), None, stage.lights, choice, settings);
+    let tags = MusicTags {
+        genre: genre.to_owned(),
+        ..Default::default()
+    };
+    let style = Style::selected(&tags, None, stage.lights, choice, settings);
     stage.show.style = style;
     stage.show.advance(0, time, stage.levels, stage.lights);
     ui.painter()

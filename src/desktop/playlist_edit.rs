@@ -79,6 +79,7 @@ pub(super) enum Action {
 }
 
 pub(super) enum Dialog {
+    Transfer(super::playlist_file::Transfer),
     Create {
         name: String,
         tracks: Vec<String>,

@@ -136,6 +136,17 @@ impl Catalog {
         Ok(playlists)
     }
 
+    // Live Emby results replace the server snapshot, leaving mixes and other sources intact.
+    pub fn include_other_playlists(&self, page: &mut Page) {
+        page.items.extend(
+            self.playlists
+                .iter()
+                .filter(|item| item.id.contains(':'))
+                .cloned(),
+        );
+        page.total_record_count = Some(page.items.len());
+    }
+
     pub fn scoped_playlist(&self, server: &Server, id: String) -> Result<Option<Vec<Item>>> {
         let entries = all(
             server,
@@ -909,6 +920,32 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_emby_after_a_copy_keeps_the_local_original() {
+        let playlist = |id: &str| Item {
+            id: id.into(),
+            ..Default::default()
+        };
+        let catalog = Catalog {
+            playlists: vec![
+                playlist("old"),
+                playlist("mix:Jazz"),
+                playlist("server:other:list"),
+            ],
+            ..Default::default()
+        };
+        let mut page = Page {
+            items: vec![playlist("new")],
+            total_record_count: Some(1),
+        };
+        catalog.include_other_playlists(&mut page);
+        assert_eq!(page.total_record_count, Some(3));
+        assert_eq!(
+            page.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["new", "mix:Jazz", "server:other:list"]
+        );
+    }
+
+    #[test]
     fn playlist_pagination_keeps_order_and_duplicate_tracks() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -920,6 +957,7 @@ mod tests {
                     .unwrap();
                 let request = BufReader::new(&stream).lines().next().unwrap().unwrap();
                 assert!(request.starts_with("GET /Playlists/list/Items?"));
+                assert!(request.contains("Fields=Path"));
                 assert!(request.contains(&format!("StartIndex={start}&Limit=500")));
                 let ids = ["track-1", "track-1", "track-2", "track-3", "track-1"];
                 let reply = serde_json::json!({

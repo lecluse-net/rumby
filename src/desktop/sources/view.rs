@@ -169,6 +169,35 @@ impl Sources {
         catalog
     }
 
+    pub(in crate::desktop) fn mix_len(&self, id: &str) -> Option<usize> {
+        self.mixes.get(id.strip_prefix("mix:")?).map(Vec::len)
+    }
+
+    pub(in crate::desktop) fn import_mix(
+        &mut self,
+        name: &str,
+        ids: Vec<String>,
+        account: Option<&str>,
+    ) -> Result<()> {
+        if self.mixes.contains_key(name) {
+            return Err(tr("Cette playlist locale existe déjà.").into());
+        }
+        let key = self
+            .library_config(account)
+            .ok_or(tr("Compte indisponible."))?
+            .key();
+        let entries = ids
+            .into_iter()
+            .map(|id| Reference {
+                collection: key.clone(),
+                source: TrackSource::Remote(key.clone(), id),
+            })
+            .collect();
+        self.update_mix(|mixes| {
+            mixes.insert(name.into(), entries);
+        })
+    }
+
     pub(in crate::desktop) fn add_to_mix(
         &mut self,
         name: String,

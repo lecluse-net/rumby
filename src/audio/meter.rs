@@ -31,9 +31,9 @@ impl<W, F: FnMut([f64; 2], Bands)> MeteredSink<W, F> {
                 frames: 0,
                 squares: [0.0; 2],
                 bands: [[0.0; 2]; 2],
-                filters: [[0.0; 2]; 2],
-                coefficients: [150.0, 4000.0]
-                    .map(|hz| 1.0 - (-std::f64::consts::TAU * hz / f64::from(rate.max(1))).exp()),
+                low: [[0.5411961, 1.306563].map(|q| LowPass::new(rate, q)); 2],
+                smooth: [0.; 2],
+                treble_alpha: 1.0 - (-std::f64::consts::TAU * 4000. / f64::from(rate.max(1))).exp(),
             },
         }
     }
@@ -51,6 +51,40 @@ impl<W: Write, F: FnMut([f64; 2], Bands)> Write for MeteredSink<W, F> {
     }
 }
 
+// Two second-order sections form a fourth-order Butterworth at 125 Hz.
+// The old single pole passed enough cymbal energy to trigger the kick detector.
+// These filters only see the meter's copy of the output samples.
+#[derive(Clone, Copy)]
+struct LowPass {
+    b: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl LowPass {
+    fn new(rate: u32, q: f64) -> Self {
+        let k = (std::f64::consts::PI * (125. / f64::from(rate.max(1))).min(0.45)).tan();
+        let norm = 1. / (1. + k / q + k * k);
+        Self {
+            b: k * k * norm,
+            a1: 2. * (k * k - 1.) * norm,
+            a2: (1. - k / q + k * k) * norm,
+            z1: 0.,
+            z2: 0.,
+        }
+    }
+
+    fn sample(&mut self, input: f64) -> f64 {
+        let x = self.b * input;
+        let y = x + self.z1;
+        self.z1 = 2. * x - self.a1 * y + self.z2;
+        self.z2 = x - self.a2 * y;
+        y
+    }
+}
+
 struct PcmMeter {
     partial: Vec<u8>,
     used: usize,
@@ -60,8 +94,9 @@ struct PcmMeter {
     frames: u32,
     squares: [f64; 2],
     bands: Bands,
-    filters: [[f64; 2]; 2],
-    coefficients: [f64; 2],
+    low: [[LowPass; 2]; 2],
+    smooth: [f64; 2],
+    treble_alpha: f64,
 }
 
 impl PcmMeter {
@@ -104,17 +139,14 @@ impl PcmMeter {
     }
 
     fn accumulate(&mut self, samples: [f64; 2], report: &mut impl FnMut([f64; 2], Bands)) {
-        for (sum, sample) in self.squares.iter_mut().zip(samples) {
-            *sum += sample * sample;
-        }
         // Keep stereo energy even when the channels are out of phase.
-        for (([low, smooth], [bass, treble]), sample) in
-            self.filters.iter_mut().zip(&mut self.bands).zip(samples)
-        {
-            *low += self.coefficients[0] * (sample - *low);
-            *smooth += self.coefficients[1] * (sample - *smooth);
-            *bass += *low * *low;
-            *treble += (sample - *smooth).powi(2);
+        for (i, sample) in samples.into_iter().enumerate() {
+            self.squares[i] += sample * sample;
+            let [first, second] = &mut self.low[i];
+            let bass = second.sample(first.sample(sample));
+            self.smooth[i] += self.treble_alpha * (sample - self.smooth[i]);
+            self.bands[i][0] += bass * bass;
+            self.bands[i][1] += (sample - self.smooth[i]).powi(2);
         }
         self.frames += 1;
         if self.frames == self.window {
@@ -155,6 +187,34 @@ mod tests {
         let low = measure(60.0);
         let high = measure(8000.0);
         assert!(low[0] > high[0] * 10.0 && high[1] > low[1] * 10.0);
+    }
+
+    #[test]
+    fn loud_treble_attacks_stay_below_the_bass_trigger() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut windows = Vec::new();
+            let mut sink = MeteredSink::new(io::sink(), rate, 2, 2, |_, v| windows.push(v));
+            for i in 0..rate / 5 {
+                let t = f64::from(i) / f64::from(rate);
+                let phase = std::f64::consts::TAU * t;
+                let high = if (i * 100 / rate) % 4 < 2 {
+                    0.8 * (4000. * phase).sin()
+                } else {
+                    0.
+                };
+                // Identical treble on both sides, with a much quieter
+                // low-frequency test signal on the right channel only.
+                for sample in [high, high + 0.08 * (60. * phase).sin()] {
+                    sink.write_all(&((sample * 32767.) as i16).to_ne_bytes())
+                        .unwrap();
+                }
+            }
+            assert!(windows.iter().any(|v| v[0][1] > 0.25));
+            for [[left, _], [right, _]] in windows {
+                assert!(left < 0.010, "{rate} Hz, treble leakage {left}");
+                assert!(right > 0.025, "{rate} Hz, bass level {right}");
+            }
+        }
     }
 
     #[test]
