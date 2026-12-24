@@ -1,4 +1,4 @@
-use super::{Rig, beam, halo};
+use super::{LIGHT_PATTERN_BEATS, Rig, beam, halo};
 use eframe::egui::{Color32, Mesh, Pos2, vec2};
 use std::f32::consts::TAU;
 
@@ -18,8 +18,8 @@ impl Rig<'_> {
 
         // Morph between a fan, crossing pairs, a parallel sweep and a wave.
         // Interpolate the aim itself so each head keeps one continuous shaft.
-        let phrase = beat / 16.;
-        let t = (phrase.fract() * 8.).min(1.);
+        let phrase = beat / LIGHT_PATTERN_BEATS;
+        let t = (beat % LIGHT_PATTERN_BEATS / 2.).min(1.);
         let mix = t * t * (3. - 2. * t);
         for i in 0..6 {
             let u = (i as f32 + 0.5) / 6.;

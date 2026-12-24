@@ -38,7 +38,7 @@ impl Cycle<Spots> {
             self.previous = if first { next } else { self.current };
             self.current = next;
             self.elapsed = 0.0;
-            self.duration = 17.0 - 8.0 * energy + random_index(7) as f32;
+            self.duration = (17.0 - 8.0 * energy + random_index(7) as f32) * super::AMBIENCE_HOLD;
         }
     }
 }

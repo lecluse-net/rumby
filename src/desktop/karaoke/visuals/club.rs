@@ -1,6 +1,6 @@
 //! Moving heads and their light in the air. Coordinates span -1..1 across
 //! the proscenium and 0..1 from the top of the frame to the front of the pit.
-use super::{Background, Stage, halo, line, stereo_gain, strip};
+use super::{Background, LIGHT_PATTERN_BEATS, Stage, halo, line, stereo_gain, strip};
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, vec2};
 use std::f32::consts::TAU;
 
@@ -63,8 +63,9 @@ impl<'a> Club<'a> {
             .map(|(_, weight)| weight)
             .sum();
         let beat = show.beats;
-        let phrase = (beat / 16.) as usize + show.club_offset;
-        let mix = ease((beat % 16. - 13.) / 3.);
+        let phrase = (beat / LIGHT_PATTERN_BEATS) as usize + show.club_offset;
+        let remaining = LIGHT_PATTERN_BEATS - beat % LIGHT_PATTERN_BEATS;
+        let mix = ease(1. - remaining / 3.);
         let from = PROGRAM[phrase % LOOKS];
         let to = PROGRAM[(phrase + 1) % LOOKS];
         let palette = show.style.palette();
@@ -579,11 +580,19 @@ mod tests {
         for offset in 0..LOOKS {
             stage.show.club_offset = offset;
             let first = Club::new(&stage, frame()).looks[0].0;
-            stage.show.beats = 14.5;
+            for beat in [16., 32., 45.] {
+                stage.show.beats = beat;
+                let held = Club::new(&stage, frame());
+                assert!(held.looks[0] == (first, 1.));
+            }
+            stage.show.beats = 46.5;
             let mid = Club::new(&stage, frame());
             assert_eq!(mid.looks[0].1, 0.5);
             assert!(mid.looks[0].0 == first && mid.looks[1].0 != first);
-            for beat in [0., 1.5, 14.5, 31.9, 32., 62.] {
+            let next = mid.looks[1].0;
+            stage.show.beats = 48.;
+            assert!(Club::new(&stage, frame()).looks[0] == (next, 1.));
+            for beat in [0., 1.5, 46.5, 31.9, 32., 62.] {
                 stage.show.beats = beat;
                 let club = Club::new(&stage, frame());
                 let mut mesh = Mesh::default();

@@ -19,6 +19,11 @@ use super::super::{appearance::Palette, random_index};
 use super::{Lights, MusicTags, Stage};
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Ui, Vec2};
 
+// Extend the time between scene and pattern changes only. Motion, fades
+// and choreography keep using the original seconds and musical beats.
+const AMBIENCE_HOLD: f32 = 3.0;
+const LIGHT_PATTERN_BEATS: f32 = 16.0 * AMBIENCE_HOLD;
+
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum Background {
     Tunnel,
@@ -110,7 +115,7 @@ impl<T: Copy + PartialEq> Cycle<T> {
     fn advance<const N: usize>(&mut self, dt: f32, changed: bool, minimum: f32, choices: [T; N]) {
         self.elapsed += dt;
         if self.duration == 0.0 {
-            self.duration = minimum;
+            self.duration = minimum * AMBIENCE_HOLD;
         }
         if changed || self.elapsed >= self.duration {
             // Give the preferred scene twice the weight. With enough choices,
@@ -127,7 +132,7 @@ impl<T: Copy + PartialEq> Cycle<T> {
             };
             self.previous = self.current;
             self.current = next;
-            self.duration = minimum + random_index(13) as f32;
+            self.duration = (minimum + random_index(13) as f32) * AMBIENCE_HOLD;
             self.elapsed = 0.0;
         }
     }
@@ -498,7 +503,7 @@ impl Show {
                 duration: if next == Drones {
                     swarm::SHOW_SECONDS
                 } else {
-                    39.0 + random_index(13) as f32
+                    (39.0 + random_index(13) as f32) * AMBIENCE_HOLD
                 },
             };
         }
@@ -1148,6 +1153,34 @@ fn beam(mesh: &mut Mesh, source: Pos2, end: Pos2, width: f32, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn longer_scenes_preserve_beats_and_three_second_fades() {
+        let mut show = Show::default();
+        show.style.selection.main = Some(Theme::Disco);
+        show.style.bpm = 120.;
+        show.advance(1, 0., [0.6; 2], Lights::default());
+        let start = show.background.current;
+        let duration = show.background.duration;
+        assert!((117.0..=153.0).contains(&duration));
+        assert!((63.0..=99.0).contains(&show.lighting.duration));
+        assert!((27.0..=69.0).contains(&show.spots.duration));
+        for frame in 1..(duration as usize * 16) {
+            show.advance(1, frame as f64 / 16., [0.6; 2], Lights::default());
+            assert_eq!(show.background.current, start);
+            assert_eq!(show.beats, frame as f32 / 8.);
+        }
+        for frame in 0..=24 {
+            show.advance(
+                1,
+                duration as f64 + frame as f64 / 16.,
+                [0.6; 2],
+                Lights::default(),
+            );
+        }
+        assert_ne!(show.background.current, start);
+        assert_eq!(show.background.layers()[0], (start, 0.5));
+    }
 
     #[test]
     fn all_themes_rotate_with_and_without_fast_effects() {

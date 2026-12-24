@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Rect, pos2};
 use std::f32::consts::TAU;
 
 const ROWS: usize = 7;
+const PATTERN_BEATS: f32 = 8.0 * super::AMBIENCE_HOLD;
 const HALF: usize = 13;
 // Extra samples at the seams keep the metal dividers thin in perspective.
 const STOPS: [f32; 12] = [
@@ -45,8 +46,8 @@ impl Panel {
                 power: (0.13 + 0.82 * pulse + 0.17 * bass).min(1.0),
             }
         };
-        let bar = (beat / 8.0) as usize;
-        let mix = (beat % 8.0 - 7.0).max(0.0);
+        let bar = (beat / PATTERN_BEATS) as usize;
+        let mix = (beat % PATTERN_BEATS - (PATTERN_BEATS - 1.)).max(0.0);
         let a = pattern(bar);
         let b = pattern(bar + 1);
         Self {
@@ -116,6 +117,20 @@ impl Rig<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn floor_holds_its_pattern_for_six_four_beat_waves() {
+        let panel = |beat| Panel::new(super::super::Style::default().palette(), 0, 0, beat, 0.);
+        let first = panel(0.);
+        assert_ne!(first.power, panel(1.).power);
+        for beat in [4., 8., 12., 16., 20.] {
+            let repeat = panel(beat);
+            assert_eq!(repeat.hue, first.hue);
+            assert!((repeat.power - first.power).abs() < 0.0001);
+        }
+        assert_eq!(panel(23.).hue, first.hue);
+        assert_ne!(panel(24.).hue, first.hue);
+    }
+
     #[test]
     fn floor_has_shared_seams_and_no_overlapping_rows() {
         for size in [egui::vec2(790.0, 163.0), egui::vec2(3840.0, 720.0)] {

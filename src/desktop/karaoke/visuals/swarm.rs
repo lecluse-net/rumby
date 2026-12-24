@@ -1,4 +1,4 @@
-use super::{Lights, Rig, halo, stereo_level};
+use super::{LIGHT_PATTERN_BEATS, Lights, Rig, halo, stereo_level};
 use eframe::egui::{self, Color32, Mesh, Vec2};
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -398,7 +398,7 @@ fn illuminate(
 ) -> Led {
     let beat = show.beats;
     let bar = beat / 4.;
-    // Change the direction every four bars, blending over the last two beats.
+    // Keep the wave speed and blend directions over the last two beats.
     let sweep = |pattern: usize| {
         let phase = match pattern % 5 {
             0 => xy.x * 1.35 + xy.y * 0.48,
@@ -409,8 +409,9 @@ fn illuminate(
         };
         crest(bar - phase) + 0.46 * crest(bar - phase + 0.5)
     };
-    let pattern = (bar / 4.) as usize + show.program;
-    let blend = progress(((bar % 4. - 3.5) * 2.).clamp(0., 1.));
+    let pattern = (beat / LIGHT_PATTERN_BEATS) as usize + show.program;
+    let remaining = LIGHT_PATTERN_BEATS - beat % LIGHT_PATTERN_BEATS;
+    let blend = progress((1. - remaining / 2.).clamp(0., 1.));
     let wave = egui::lerp(sweep(pattern)..=sweep(pattern + 1), blend);
 
     // During flight the path assignment scatters neighbouring ranks. Bring
