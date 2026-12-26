@@ -2,7 +2,7 @@ use super::super::{
     random_index,
     view::{accent, settings_card, settings_layout},
 };
-use super::Lights;
+use super::{Lights, Quality};
 use crate::desktop::i18n::{msg, tr};
 use eframe::egui::{self, Color32, Ui};
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,7 @@ pub enum Mode {
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
+    pub quality: Quality,
     pub intensity: u8,
     pub bass: u8,
     pub gentle: bool,
@@ -221,6 +222,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Auto,
+            quality: Quality::Auto,
             intensity: 100,
             bass: 100,
             gentle: false,
@@ -365,6 +367,17 @@ impl Settings {
                 .suffix(" %")
                 .text(tr("Réactivité aux basses")),
         );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Qualité des animations"));
+            for (quality, label) in [
+                (Quality::Auto, tr("Automatique")),
+                (Quality::High, tr("Élevée")),
+                (Quality::Balanced, tr("Équilibrée")),
+                (Quality::Economy, tr("Économique")),
+            ] {
+                ui.radio_value(&mut self.quality, quality, label);
+            }
+        });
         ui.checkbox(&mut self.gentle, tr("Réduire les effets rapides"));
         if ui.button(tr("Rétablir les réglages par défaut")).clicked() {
             *self = Default::default();
@@ -496,6 +509,7 @@ mod tests {
             gentle: true,
             detached: true,
             bass: 180,
+            quality: Quality::Economy,
             intensity: 72,
         };
         let saved = serde_json::to_string(&custom).unwrap();

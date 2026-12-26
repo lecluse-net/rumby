@@ -1,7 +1,9 @@
 use crate::desktop::i18n::tr;
 mod ambience;
+mod quality;
 mod visuals;
 pub(super) use ambience::Settings;
+use quality::{Adaptive, Quality};
 
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ pub(super) struct Karaoke {
     pub(super) music: MusicTags,
     selection: ambience::Selection,
     temporary_theme: Option<Theme>,
+    adaptive: Adaptive,
     show: Show,
     centered: Option<(u64, usize, Vec2, bool)>,
     entered_fullscreen: bool,
@@ -35,6 +38,7 @@ pub(super) struct Karaoke {
 impl Karaoke {
     pub fn open(&mut self) {
         self.open = true;
+        self.adaptive = Adaptive::default();
         self.cursor_deadline = None;
         self.centered = None;
     }
@@ -197,7 +201,12 @@ impl Desktop {
         }
         let levels = self.playback.meters.levels();
         let configured = self.interface.karaoke;
-        let settings = self.karaoke.effective_settings(configured);
+        let mut settings = self.karaoke.effective_settings(configured);
+        let adaptive = configured.quality == Quality::Auto && self.playback.playing();
+        if !adaptive {
+            self.karaoke.adaptive = Adaptive::default();
+        }
+        settings.quality = self.karaoke.adaptive.current(configured.quality);
         let lights = settings.lights(self.playback.meters.lights);
         let selection = self.karaoke.selection.select(
             &self.karaoke.music.genre,
@@ -239,7 +248,12 @@ impl Desktop {
         };
         let cue = cue(lyrics, position, self.playback.duration);
         if self.playback.playing() {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            let interval = if settings.quality == Quality::Economy {
+                33
+            } else {
+                16
+            };
+            ctx.request_repaint_after(Duration::from_millis(interval));
         }
         let version = self.detail_version;
         let window_size = ctx.content_rect().size();
@@ -281,6 +295,7 @@ impl Desktop {
         );
         let mut measured = false;
         let mut untimed_reference = None;
+        let started = std::time::Instant::now();
         let modal = overlay(ctx, fullscreen, stage, |ui| {
             let action = header(
                 ui,
@@ -302,6 +317,11 @@ impl Desktop {
             }
             action
         });
+        if adaptive && measured {
+            self.karaoke
+                .adaptive
+                .observe(ctx.input(|i| i.time), started.elapsed().as_secs_f64());
+        }
         if measured {
             self.karaoke.centered = target;
             if let Some(reference) = untimed_reference {
@@ -703,6 +723,7 @@ mod tests {
         ] {
             let saved = Settings {
                 mode,
+                quality: Quality::Balanced,
                 intensity: 72,
                 bass: 135,
                 detached: false,

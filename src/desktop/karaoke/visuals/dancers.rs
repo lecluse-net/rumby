@@ -1,9 +1,17 @@
 //! Silhouettes built in body space (100 units from sole to crown).
+use super::super::{Quality, Theme};
 use super::club::{Club, ease};
+mod cast;
+mod choreography;
+mod roster;
 mod steps;
+pub(super) use cast::Cast;
+use cast::Pair;
+use choreography::Steps;
 use eframe::egui::{self, Color32, Mesh, Pos2, Vec2, vec2};
+use roster::{Build, Hair, Outfit, Person};
 use std::f32::consts::{PI, TAU};
-use steps::{Arm, Steps};
+use steps::Arm;
 use vello_cpu::{
     RenderContext, RenderMode,
     color::AlphaColor,
@@ -15,10 +23,38 @@ const COUNT: usize = ROWS[0] + ROWS[1] + ROWS[2];
 
 // Render history belongs to this viewport, like its crowd texture. It never
 // changes the music clock or the positions of feet and shoulders.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Gestures {
     seconds: Option<f32>,
+    cast: Cast,
     arms: [[Arm; 2]; COUNT],
+}
+
+#[derive(PartialEq)]
+struct CrowdFrame {
+    tick: u32,
+    quality: Quality,
+    theme: Option<Theme>,
+    cast: Cast,
+    size: [u16; 2],
+}
+
+#[derive(Default)]
+struct Crowd {
+    last: Option<CrowdFrame>,
+    texture: Option<egui::TextureHandle>,
+    canvas: Option<RenderContext>,
+    gestures: Gestures,
+}
+
+type SharedCrowd = std::sync::Arc<std::sync::Mutex<Crowd>>;
+
+fn crowd_size(bounds: egui::Rect, scale: f32, limit: usize) -> [u16; 2] {
+    // Use physical pixels on HiDPI screens, bounded by UHD and the GPU limit.
+    let density = scale
+        .min((limit.min(4096) as f32) / bounds.width())
+        .min((limit.min(2160) as f32) / bounds.height());
+    [bounds.width(), bounds.height()].map(|n| (n * density).round().max(1.) as u16)
 }
 
 fn crowd_id(viewport: egui::ViewportId) -> egui::Id {
@@ -27,8 +63,7 @@ fn crowd_id(viewport: egui::ViewportId) -> egui::Id {
 
 pub(super) fn release(ctx: &egui::Context, viewport: egui::ViewportId) {
     ctx.data_mut(|d| {
-        d.remove::<egui::TextureHandle>(crowd_id(viewport));
-        d.remove::<Gestures>(crowd_id(viewport));
+        d.remove::<SharedCrowd>(crowd_id(viewport));
     });
 }
 
@@ -39,24 +74,37 @@ impl Club<'_> {
         }
         let ctx = ui.ctx();
         let key = crowd_id(ctx.viewport_id());
-        let mut history = ctx
-            .data(|d| d.get_temp::<Gestures>(key))
-            .unwrap_or_default();
-        let image = self.render_crowd(ctx.pixels_per_point(), &mut history);
-        ctx.data_mut(|d| d.insert_temp(key, history));
-        let options = egui::TextureOptions::LINEAR;
-        let texture = if let Some(mut handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key))
-        {
-            handle.set(image, options);
-            handle
-        } else {
-            let handle = ctx.load_texture("rumby-crowd", image, options);
-            ctx.data_mut(|d| d.insert_temp(key, handle.clone()));
-            handle
+        let shared = ctx.data_mut(|d| d.get_temp_mut_or_default::<SharedCrowd>(key).clone());
+        let mut cache = shared.lock().unwrap();
+        let show = &self.stage.show;
+        let quality = show.style.settings.quality;
+        let size = crowd_size(
+            self.crowd_bounds(),
+            ctx.pixels_per_point(),
+            ui.input(|i| i.max_texture_side),
+        );
+        let frame = CrowdFrame {
+            tick: quality.crowd_tick(show.seconds),
+            quality,
+            cast: show.cast,
+            theme: show.style.selection.main,
+            size,
         };
+        if cache.last.as_ref() != Some(&frame) {
+            let image = self.render_crowd(size, &mut cache);
+            let options = egui::TextureOptions::LINEAR;
+            if let Some(texture) = &mut cache.texture {
+                texture.set(image, options);
+            } else {
+                cache.texture = Some(ctx.load_texture("rumby-crowd", image, options));
+            }
+            cache.last = Some(frame);
+        }
+        let texture = cache.texture.as_ref().unwrap().id();
+        drop(cache);
         // Apply opacity to the flattened crowd, including its rim light, once.
         // Narrow strips interpolate the lyric fade without touching the pixels.
-        let mut mesh = Mesh::with_texture(texture.id());
+        let mut mesh = Mesh::with_texture(texture);
 
         let bounds = self.crowd_bounds();
         let focus = 1. - self.stage.instrumental;
@@ -88,24 +136,37 @@ impl Club<'_> {
 
     #[cfg(test)]
     pub(super) fn audience_image(&self, pixels_per_point: f32) -> egui::ColorImage {
-        self.render_crowd(pixels_per_point, &mut Gestures::default())
+        self.render_crowd(
+            crowd_size(self.crowd_bounds(), pixels_per_point, 4096),
+            &mut Crowd::default(),
+        )
     }
 
-    fn render_crowd(&self, pixels_per_point: f32, history: &mut Gestures) -> egui::ColorImage {
+    fn render_crowd(&self, [w, h]: [u16; 2], cache: &mut Crowd) -> egui::ColorImage {
+        let history = &mut cache.gestures;
         let now = self.stage.show.seconds;
+        let cast = self.stage.show.cast;
+        if history.cast != cast {
+            history.cast = cast;
+            history.seconds = None;
+        }
         let dt = history
             .seconds
             .replace(now)
             .map(|last| now - last)
             .filter(|dt| *dt >= 0.);
-        let mut arms = history.arms.iter_mut();
+        let mut people = history.arms.iter_mut().enumerate();
         let bounds = self.crowd_bounds();
-        let density = pixels_per_point
-            .min(1600. / bounds.width())
-            .min(1000. / bounds.height());
-        let [w, h] =
-            [bounds.width() * density, bounds.height() * density].map(|n| n.ceil().max(1.) as u16);
-        let mut canvas = RenderContext::new(w, h);
+        let density = w as f32 / bounds.width();
+        if cache
+            .canvas
+            .as_ref()
+            .is_none_or(|c| (c.width(), c.height()) != (w, h))
+        {
+            cache.canvas = Some(RenderContext::new(w, h));
+        }
+        let canvas = cache.canvas.as_mut().unwrap();
+        canvas.reset();
         let mut image = egui::ColorImage::filled([w as usize, h as usize], Color32::TRANSPARENT);
         let groove = self.stage.show.groove;
         let beat = groove.motion;
@@ -116,33 +177,57 @@ impl Club<'_> {
         // A permanent horseshoe leaves the middle clear above the dance floor.
         // The two close spectators frame the scene from the edges.
         for (row, count) in ROWS.into_iter().enumerate() {
+            let seat = |column: usize| {
+                let seed = (column + row * 23) as f32 * 2.39996;
+                [-0.89, -0.77, -0.935][row]
+                    + [0.255, 0.255, 1.87][row] * column as f32
+                    + 0.024 * (seed * 2.7).sin()
+            };
             for i in 0..count {
-                let id = i + row * 23;
-                let seed = id as f32 * 2.39996;
-                let x = [-0.89, -0.77, -0.935][row]
-                    + [0.255, 0.255, 1.87][row] * i as f32
-                    + 0.024 * (seed * 2.7).sin();
-                let height =
-                    [0.213, 0.363, 0.72][row] * (1. + 0.08 * seed.sin()) * (0.89 + 0.20 * x.abs());
+                let (index, arms) = people.next().unwrap();
+                let person = cast.person(index);
+                let seed = person.seed();
+                let home = seat(i);
+                let (from, pair) = cast.place(row, i, groove.floor.time(beat));
+                let x = pair.map_or(seat(from), |p| {
+                    egui::lerp(seat(from)..=seat(p.to), p.progress())
+                });
+                // Keep depth and scale with the person throughout a pass.
+                let depth = if i.is_multiple_of(2) { -1. } else { 1. };
+                let height = [0.213, 0.363, 0.72][row]
+                    * (person.height as f32 / 100.)
+                    * (0.89 + 0.20 * home.abs());
                 let scale = height * frame_height / 100.;
-                let y = [0.848, 0.941, 1.49][row] + 0.024 * seed.cos() + 0.030 * x * x;
+                let y = [0.848, 0.941, 1.49][row]
+                    + 0.009 * seed.cos()
+                    + 0.015 * depth
+                    + 0.030 * home * home;
                 let base = ((self.at(x, y) - bounds.min) * density).to_pos2();
-                let hue = self.colors[if x > 0. { 0 } else { 1 }];
+                let hue = self.colors[1].lerp_to_gamma(self.colors[0], ease(0.5 + 3. * x));
                 let key = self.colors[2].lerp_to_gamma(hue, 0.54);
-                let shadow =
-                    Color32::from_rgb(6, 4, 14).lerp_to_gamma(hue, [0.19, 0.055, 0.01][row]);
+                let backlight = pair.map_or(0., |p| {
+                    if p.toward > 0. {
+                        0.15 * p.overlap()
+                    } else {
+                        0.
+                    }
+                });
+                let shadow = Color32::from_rgb(6, 4, 14)
+                    .lerp_to_gamma(hue, [0.19, 0.055, 0.01][row] + backlight);
                 let rim = 0.40 + 0.24 * groove.accent + 0.14 * (seed + beat * PI / 2.).sin();
                 let dancer = Dancer {
                     base,
                     scale,
-                    id,
+                    person,
+                    cue: cast.cue(index),
                     seed,
                     shadow,
                     rim: shadow.lerp_to_gamma(key.lerp_to_gamma(Color32::WHITE, 0.23), rim),
-                    side: -x.signum(),
-                    time: beat + (id % 4) as f32 * 2. + 0.065 * seed.cos(),
+                    side: -home.signum(),
+                    time: beat,
                     legs: row != 2,
                     steps,
+                    pair,
                 };
                 if row == 1 {
                     canvas.set_transform(Affine::IDENTITY);
@@ -157,8 +242,14 @@ impl Club<'_> {
                     );
                 }
                 let mut pose = dancer.pose(groove.bass, groove.accent);
-                pose.limit_arms(dt, arms.next().unwrap());
-                dancer.draw(&mut canvas, &mut skin, pose, groove.bass);
+                if let Some(p) = pair
+                    && let Some(time) = p.travel()
+                {
+                    let distance = (seat(p.to) - seat(from)) * bounds.width() * density * 0.5;
+                    pose.travel(time, distance / (cast::STRIDES * scale));
+                }
+                pose.limit_arms(dt, arms);
+                dancer.draw(canvas, &mut skin, pose, groove.bass);
             }
         }
         canvas.flush();
@@ -170,7 +261,8 @@ impl Club<'_> {
 struct Dancer {
     base: Pos2,
     scale: f32,
-    id: usize,
+    person: &'static Person,
+    cue: usize,
     seed: f32,
     shadow: Color32,
     rim: Color32,
@@ -178,6 +270,7 @@ struct Dancer {
     time: f32,
     legs: bool,
     steps: Steps,
+    pair: Option<Pair>,
 }
 
 // The tempo clock alone doesn't tell us where the downbeat falls. Steer
@@ -185,6 +278,7 @@ struct Dancer {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Groove {
     motion: f32,
+    floor: cast::Floor,
     tempo: f32,
     double_tempo: bool,
     correction: f32,
@@ -248,7 +342,11 @@ impl Groove {
         let delta = self.correction * (1. - (-step * 4.).exp());
         let delta = delta.clamp(-step * 0.16, step * 0.16);
         self.correction -= delta;
+        let beat = self.motion.floor();
         self.motion += (step + delta) / division;
+        if self.motion.floor() > beat {
+            self.floor.on_beat(self.bass);
+        }
         self.hit *= (-dt * 10.).exp();
         if onset {
             self.hit = self.hit.max(pulse * ease((low - 0.15) / 0.31));
@@ -266,26 +364,40 @@ impl Groove {
     }
 }
 
+impl Build {
+    fn broad(self) -> bool {
+        matches!(self, Self::Athletic | Self::Sturdy)
+    }
+}
+
 impl Dancer {
     fn draw(&self, canvas: &mut RenderContext, skin: &mut Skin, pose: steps::Pose, bass: f32) {
         let drive = 0.10 + 0.90 * bass;
         let hip = pose.hip;
         let chest = pose.chest;
         let head = pose.head;
-        let broad = self.id.is_multiple_of(3) || self.id % 7 == 1;
+        let outfit = self.person.outfit;
+        let broad = self.person.build.broad();
+        let (waist, hips, build) = match self.person.build {
+            Build::Athletic => (8.2, 9.0, 1.09),
+            Build::Lean => (6.1, 8.1, 0.89),
+            Build::Curvy => (7.7, 11., 1.06),
+            Build::Sturdy => (10.9, 10.6, 1.18),
+            Build::Regular => (8.3, 9.4, 1.),
+        };
         let width = pose.width(broad);
         skin.path.truncate(0);
         skin.scale = self.scale;
         for sign in [-1., 1.] {
             if self.legs {
                 let (thigh, knee, ankle, foot) = pose.leg(sign);
-                let radius = if broad { 1.12 } else { 1. };
-                skin.limb(
-                    thigh,
-                    knee,
-                    ankle,
-                    [5.25, 4.7, 2.9, 3.55, 1.8].map(|r| r * radius),
-                );
+                let leg = match outfit {
+                    Outfit::Flares => [5.2, 4.9, 3.65, 4.6, 3.9],
+                    Outfit::Cargo => [5.65, 5.85, 5.05, 4.75, 2.55],
+                    Outfit::Tee => [5.4, 5.3, 4.1, 4.25, 2.4],
+                    _ => [5.25, 4.7, 2.9, 3.55, 1.8],
+                };
+                skin.limb(thigh, knee, ankle, leg.map(|r| r * build));
                 let shoe = |along, down| ankle + foot * along + vec2(0., down);
                 skin.stroke(&[
                     (shoe(-2.4, 0.85), 0.),
@@ -306,21 +418,21 @@ impl Dancer {
                 (shoulder + axis * 2.7, 3.43),
                 (shoulder + axis * 5., 2.65),
             ]);
-            skin.limb(shoulder, elbow, wrist, [3.55, 3.05, 2.09, 2.34, 1.27]);
-            skin.hand(
-                wrist,
-                hand,
-                sign,
-                (self.id + usize::from(sign > 0.)) % 3,
-                pose.pointing(sign),
-            );
+            let sleeve = match outfit {
+                Outfit::Jacket => [4.1, 3.85, 3., 3.2, 2.3],
+                Outfit::Hoodie => [4.6, 4.3, 3.75, 3.8, 2.2],
+                Outfit::Tee => [3.95, 4.05, 2.3, 2.4, 1.3],
+                _ => [3.55, 3.05, 2.09, 2.34, 1.27],
+            };
+            skin.limb(shoulder, elbow, wrist, sleeve.map(|r| r * build));
+            skin.hand(wrist, hand, sign, pose.pointing(sign), pose.open_hand(sign));
         }
-        let waist = if broad { 9.3 } else { 6.25 };
         let spine = |t: f32| chest + (hip - chest) * t;
-        let hem = if !broad && self.id % 5 == 2 {
-            1.43
-        } else {
-            1.1
+        let waist = match outfit {
+            Outfit::Tee => waist + 1.2,
+            Outfit::Jacket => waist + 0.9,
+            Outfit::Hoodie => hips + 0.85,
+            _ => waist,
         };
         skin.stroke(&[
             (spine(-0.14), 0.),
@@ -329,18 +441,34 @@ impl Dancer {
             (spine(0.14), width * 0.97),
             (spine(0.32), width * 0.86),
             (spine(0.62), waist),
-            (spine(0.93), 9.2),
-            (spine(hem), if hem > 1.2 { 13.1 } else { 8.55 }),
-            (spine(hem + 0.08), 4.6),
-            (spine(hem + 0.10), 0.),
+            (spine(0.93), hips),
+            (spine(1.08), hips - 0.7),
+            (spine(1.16), hips * 0.5),
+            (spine(1.18), 0.),
         ]);
+        if matches!(
+            outfit,
+            Outfit::Jacket | Outfit::Skirt | Outfit::Dress | Outfit::Tee | Outfit::Hoodie
+        ) {
+            let swing = (self.time * PI * 0.5 + self.seed - 0.7).sin() * drive;
+            skin.hem(hip, hips, swing, outfit);
+        }
+        if outfit == Outfit::Hoodie {
+            skin.stroke(&[
+                (chest + vec2(-9.5, 1.), 0.),
+                (chest + vec2(-5.4, -2.8), 3.4),
+                (chest + vec2(0., -3.6), 4.2),
+                (chest + vec2(5.4, -2.8), 3.4),
+                (chest + vec2(9.5, 1.), 0.),
+            ]);
+        }
         skin.stroke(&[
             (chest + vec2(0., 4.), 5.6),
             (chest, 5.1),
             (chest + (head - chest) * 0.39, 3.0),
             (head, 3.45),
         ]);
-        skin.head(head, self.seed, self.time, self.id % 6, drive, pose.turn);
+        skin.head(&pose, self.seed, self.time, self.person.hair, drive);
 
         // A single backlit contour for the entire silhouette. All skin and
         // clothing occlude the light at overlaps, including hair and fingers.
@@ -362,6 +490,31 @@ struct Skin {
 }
 
 impl Skin {
+    // A continuous lower edge can swing independently of the spine without
+    // folding the wide hem back on itself when the dancer leans sideways.
+    fn hem(&mut self, hip: Vec2, hips: f32, swing: f32, outfit: Outfit) {
+        let (length, flare) = match outfit {
+            Outfit::Skirt => (14., 5.4),
+            Outfit::Dress => (21., 6.6),
+            Outfit::Jacket => (8., 2.2),
+            Outfit::Hoodie => (6., 0.3),
+            _ => (4., 1.),
+        };
+        let point = |x: f32, y: f32| {
+            let p = (hip + vec2(x, y)) * self.scale;
+            (p.x as f64, p.y as f64)
+        };
+        let offset = length * 0.2 * swing;
+        let edge = |side: f32| point(offset + side * (hips + flare), length - side * offset * 0.5);
+        self.path.move_to(point(-hips, -2.));
+        self.path
+            .quad_to(point(-hips - flare * 0.25, length * 0.55), edge(-1.));
+        self.path.quad_to(point(offset, length + 1.7), edge(1.));
+        self.path
+            .quad_to(point(hips + flare * 0.25, length * 0.55), point(hips, -2.));
+        self.path.close_path();
+    }
+
     // Smooth both the spine and the muscle profile with the same cubic spline.
     // The local tangent gives the edge normal throughout the bend.
     fn stroke(&mut self, knots: &[(Vec2, f32)]) {
@@ -425,11 +578,11 @@ impl Skin {
             (joint + lower * 0.46, muscle * 0.92),
             (end - lower * 0.09, tip),
             (end, tip),
-            (end + b * tip, 0.),
+            (end + b * tip.min(2.4), 0.),
         ]);
     }
 
-    fn hand(&mut self, wrist: Vec2, forward: Vec2, sign: f32, gesture: usize, point: f32) {
+    fn hand(&mut self, wrist: Vec2, forward: Vec2, sign: f32, point: f32, open: f32) {
         let across = forward.rot90() * sign;
         let knuckle = wrist + forward * 4.;
         self.stroke(&[
@@ -448,13 +601,10 @@ impl Skin {
         for i in 0..4 {
             let offset = 1.5 - i as f32;
             let p = knuckle + across * offset * 0.9;
-            let length = if gesture == 0 || (gesture == 1 && i == 0) {
-                [3.37, 3.72, 3.29, 2.51][i]
-            } else {
-                1.12
-            };
+            let extended = [3.37, 3.72, 3.29, 2.51][i];
+            let length = egui::lerp(1.12..=extended, open);
             let length = egui::lerp(length..=if i == 0 { 4.3 } else { 0.8 }, point);
-            let v = (forward + across * offset * (0.15 - 0.1 * point)) * length;
+            let v = (forward + across * offset * (0.15 + 0.13 * open - 0.1 * point)) * length;
             self.stroke(&[
                 (p - forward * 0.66, 0.55),
                 (p + v * 0.44, 0.48),
@@ -464,8 +614,11 @@ impl Skin {
         }
     }
 
-    fn head(&mut self, head: Vec2, seed: f32, beat: f32, style: usize, drive: f32, facing: f32) {
-        let p = |x, y| head + vec2(x, y);
+    fn head(&mut self, pose: &steps::Pose, seed: f32, beat: f32, style: Hair, drive: f32) {
+        use Hair::*;
+        let tilt = (pose.head.x - pose.chest.x) * 0.046 - 0.032 * pose.tilt;
+        let right = Vec2::angled(tilt);
+        let p = |x, y| pose.head + right * x - right.rot90() * y;
         self.stroke(&[
             (p(0., -7.5), 0.),
             (p(0., -6.92), 3.12),
@@ -478,10 +631,15 @@ impl Skin {
         ]);
         let side = seed.cos().signum();
         let wind =
-            drive * (3. * (beat * PI - 1.15).sin() * side + 1.7 * (beat * PI * 0.5 + seed).cos());
-        let turn = facing + (1. - facing.abs()) * (beat * PI / 4. + seed).sin();
+            drive * (2.5 * (beat * PI - 1.15).sin() * side + 1.5 * (beat * PI * 0.5 + seed).cos());
+        // The roots follow the head. Longer ends hang under gravity and
+        // trail the weight transfer instead of rotating like a rigid helmet.
+        let strand = |x: f32, y: f32| {
+            let drag = (y / 17.).clamp(0., 1.);
+            pose.head + vec2(x + drag * (wind - pose.hip.x * 0.18), y)
+        };
         // A cheek and the bridge of the nose emerge as the head turns.
-        let x = turn * 5.25;
+        let x = pose.look * 5.6;
         self.stroke(&[
             (p(0.79 * x, -2.8), 1.2),
             (p(x, 0.2), 1.28),
@@ -490,35 +648,38 @@ impl Skin {
             (p(0.79 * x, 3.8), 0.42),
         ]);
         match style {
-            0 => self.stroke(&[
+            Bun => self.stroke(&[
                 (p(-side * 2., -10.9), 0.),
                 (p(-side * 2., -10.), 2.4),
                 (p(-side * 2., -7.), 3.8),
                 (p(-side * 2., -5.), 3.),
                 (p(-side * 2., -3.), 0.),
             ]),
-            1 | 4 => {
-                let length = if style == 1 { 10. } else { 21. };
+            Bob | Long => {
+                let length = if style == Bob { 8.5 } else { 22. };
                 for i in -2..=2 {
                     let x = i as f32;
-                    let tip = p(x * 3.35 + wind, length + 1.7 * (x + seed).cos());
+                    let tip = strand(x * 3.1, length + 1.4 * (x + seed).cos());
                     self.stroke(&[
-                        (p(x * 1.52, -4.5), 1.65),
-                        (p(x * 2., 0.), 2.07),
-                        (p(x * 2.23 + wind * 0.36, length * 0.48), 2.5),
-                        (tip - vec2(1.5, length * 0.22), 1.91),
+                        (p(x * 1.52, -4.5), 1.8),
+                        (p(x * 2., 0.), 2.14),
+                        (strand(x * 2.32, length * 0.4), 2.4),
+                        (tip - vec2(x * 0.32, length * 0.23), 1.91),
                         (tip, 0.),
                     ]);
                 }
             }
-            2 => self.stroke(&[
-                (p(-side * 3., -4.), 2.6),
-                (p(-side * 6.2, -2.5), 3.),
-                (p(-side * 7.6 + wind * 0.32, 4.), 2.64),
-                (p(-side * 9.7 + wind, 10.), 2.1),
-                (p(-side * 12.7 + wind, 14.), 0.),
-            ]),
-            3 => {
+            Ponytail => {
+                let back = -0.75 * pose.look - 0.25 * side;
+                self.stroke(&[
+                    (p(back * 3., -5.), 2.6),
+                    (p(back * 6.2, -4.5), 3.),
+                    (strand(back * 8.4, 1.5), 2.64),
+                    (strand(back * 10.1, 10.), 2.1),
+                    (strand(back * 12.7 + wind, 14.), 0.),
+                ]);
+            }
+            Curls => {
                 for i in 0..13 {
                     let angle = i as f32 * TAU / 13.;
                     let center =
@@ -533,7 +694,89 @@ impl Skin {
                     ]);
                 }
             }
-            _ => {}
+            Cap => {
+                self.stroke(&[
+                    (p(0., -8.6), 0.),
+                    (p(0., -7.7), 3.4),
+                    (p(0., -5.), 6.25),
+                    (p(0., -2.), 6.4),
+                    (p(0., -0.5), 4.4),
+                ]);
+                let brim = 6. + 3. * pose.look.abs();
+                let offset = 3. * pose.look;
+                self.stroke(&[
+                    (p(offset - brim, -2.), 0.),
+                    (p(offset - 0.75 * brim, -2.35), 0.87),
+                    (p(offset, -2.8), 1.13),
+                    (p(offset + 0.75 * brim, -2.35), 0.87),
+                    (p(offset + brim, -2.), 0.),
+                ]);
+            }
+            SideSweep => self.stroke(&[
+                (p(-3.9 * side, -5.2), 0.),
+                (p(-0.4 * side, -6.1), 2.45),
+                (p(3.8 * side, -4.6), 3.1),
+                (p(5.1 * side, -0.5), 3.45),
+                (strand(5.6 * side, 4.), 3.3),
+                (strand(7.7 * side, 9.5), 2.75),
+                (strand(10.2 * side, 13.), 1.65),
+                (strand(10.5 * side, 16.), 0.),
+            ]),
+            Fade => self.stroke(&[
+                (p(-5.4 * side, -2.), 0.),
+                (p(-4.1 * side, -5.3), 1.82),
+                (p(-1.6 * side, -7.1), 2.45),
+                (p(1.7 * side, -7.5), 2.7),
+                (p(4.1 * side, -5.7), 2.1),
+                (p(5.3 * side, -2.4), 0.),
+            ]),
+            Waves => {
+                for sign in [-1., 1.] {
+                    self.stroke(&[
+                        (p(0., -6.5), 1.75),
+                        (p(3.9 * sign, -4.7), 3.5),
+                        (p(5.5 * sign, -0.5), 2.65),
+                        (strand(6.6 * sign, 3.4), 3.35),
+                        (strand(6.3 * sign, 7.6), 2.9),
+                        (strand(8.7 * sign, 10.8), 2.35),
+                        (strand(6.5 * sign, 13.5), 0.),
+                    ]);
+                }
+            }
+            Quiff => self.stroke(&[
+                (p(-5.3 * side, -3.5), 0.),
+                (p(-3.3 * side, -5.9), 2.1),
+                (p(1.7 * side, -7.5), 3.4),
+                (p(5.6 * side, -8.4), 2.3),
+                (p(7.5 * side, -10.8), 0.),
+            ]),
+            Braids => {
+                for sign in [-1., 1.] {
+                    let end = strand(sign * 7.4, 19.);
+                    self.stroke(&[
+                        (p(2.4 * sign, -6.3), 2.1),
+                        (p(5.3 * sign, -2.5), 2.45),
+                        (strand(sign * 5.7, 2.6), 1.75),
+                        (end - vec2(sign * 0.8, 2.3), 1.18),
+                        (end, 0.),
+                    ]);
+                }
+            }
+            Twists => {
+                for i in -3..=3 {
+                    let u = i as f32 / 3.;
+                    let len = 10.4 - 3.5 * u.abs() + 2.1 * side * u + 1.6 * (seed + 8.1 * u).sin();
+                    let end = strand(9.4 * u + 0.6 * side, len);
+                    self.stroke(&[
+                        (p(3.4 * u, -6.5 + 1.5 * u.abs()), 2.15),
+                        (p(5.35 * u, -2.5), 2.55),
+                        (strand(7.5 * u, 1.4), 1.91),
+                        (end - vec2(u, 2.2), 1.32),
+                        (end, 0.),
+                    ]);
+                }
+            }
+            Crop => {}
         }
     }
 }
@@ -541,6 +784,23 @@ impl Skin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roster::ROSTER;
+
+    const STYLES: [Steps; 5] = [
+        Steps::Club,
+        Steps::Festival,
+        Steps::Disco,
+        Steps::Rock,
+        Steps::Sway,
+    ];
+
+    #[test]
+    fn crowd_uses_physical_pixels_up_to_uhd_and_respects_gpu_limits() {
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, vec2(1920., 734.4));
+        assert_eq!(crowd_size(rect, 2., 8192), [3840, 1469]);
+        assert_eq!(crowd_size(rect, 1., 8192), [1920, 734]);
+        assert_eq!(crowd_size(rect, 2., 2048), [2048, 783]);
+    }
 
     #[test]
     fn steps_lock_to_offset_kicks_without_jumps_or_following_double_hits() {
@@ -563,18 +823,20 @@ mod tests {
         assert_eq!((groove.motion, groove.accent), frozen);
     }
 
-    fn dancer(steps: Steps) -> Dancer {
+    pub(super) fn dancer(steps: Steps) -> Dancer {
         Dancer {
             base: Pos2::ZERO,
             scale: 1.,
-            id: 0,
-            seed: 0.,
+            person: &ROSTER[0],
+            cue: 0,
+            seed: ROSTER[0].seed(),
             shadow: Color32::BLACK,
             rim: Color32::WHITE,
             side: 1.,
             time: 0.,
             legs: true,
             steps,
+            pair: None,
         }
     }
 
@@ -752,7 +1014,7 @@ mod tests {
 
     #[test]
     fn arms_remain_connected_to_the_rib_cage_at_every_angle() {
-        for style in [Steps::Club, Steps::Rock, Steps::Disco, Steps::Sway] {
+        for style in STYLES {
             let mut d = dancer(style);
             for frame in 0..64 * 12 {
                 d.time = frame as f32 / 12.;
@@ -784,24 +1046,29 @@ mod tests {
         };
         let mut canvas = RenderContext::new(300, 280);
         let mut image = egui::ColorImage::filled([300, 280], Color32::TRANSPARENT);
-        for i in 0..128 {
-            d.time = i as f32 * 0.5;
-            let pose = d.pose(1., 0.);
-            canvas.reset();
-            d.draw(&mut canvas, &mut skin, pose, groove.bass);
-            canvas.flush();
-            canvas.render_to_buffer(image.as_raw_mut(), 300, 280, RenderMode::OptimizeSpeed);
-            for side in [-1., 1.] {
-                let (socket, elbow, _, _) = pose.arm(true, side);
-                for (from, to) in [(pose.chest, socket), (socket, elbow)] {
-                    for sample in 0..=32 {
-                        let p = d.base + egui::lerp(from..=to, sample as f32 / 32.) * d.scale;
-                        assert!(
-                            image[(p.x as usize, p.y as usize)].a() > 240,
-                            "gap at {:?} on count {}",
-                            p,
-                            d.time
-                        );
+        for person in &ROSTER {
+            d.person = person;
+            d.seed = person.seed();
+            for i in 0..128 {
+                d.time = i as f32 * 0.5;
+                let pose = d.pose(1., 0.);
+                canvas.reset();
+                d.draw(&mut canvas, &mut skin, pose, groove.bass);
+                canvas.flush();
+                canvas.render_to_buffer(image.as_raw_mut(), 300, 280, RenderMode::OptimizeSpeed);
+                for side in [-1., 1.] {
+                    let (socket, elbow, _, _) = pose.arm(person.build.broad(), side);
+                    for (from, to) in [(pose.chest, socket), (socket, elbow)] {
+                        for sample in 0..=32 {
+                            let p = d.base + egui::lerp(from..=to, sample as f32 / 32.) * d.scale;
+                            assert!(
+                                image[(p.x as usize, p.y as usize)].a() > 240,
+                                "gap for {} at {:?} on count {}",
+                                person.name,
+                                p,
+                                d.time
+                            );
+                        }
                     }
                 }
             }
@@ -810,7 +1077,7 @@ mod tests {
 
     #[test]
     fn planted_shoes_do_not_slide_through_a_bass_drop_or_a_change_of_step() {
-        for style in [Steps::Club, Steps::Disco, Steps::Rock, Steps::Sway] {
+        for style in STYLES {
             let mut d = dancer(style);
             let mut groove = Groove::default();
             let reference = d.pose(0., 0.);
@@ -832,31 +1099,59 @@ mod tests {
     }
 
     #[test]
+    fn neighbours_keep_distinct_gestures_even_during_a_break() {
+        let cast = Cast::default();
+        for bass in [0., 0.4, 1.] {
+            let mut gestures = std::collections::HashSet::new();
+            for index in 0..COUNT {
+                let mut d = dancer(Steps::Club);
+                d.person = cast.person(index);
+                d.seed = d.person.seed();
+                d.cue = cast.cue(index);
+                // Compare both hands relative to the waist over four beats.
+                // Ignore small differences in height and timing.
+                let gesture: [_; 4] = std::array::from_fn(|i| {
+                    d.time = i as f32 + 0.5;
+                    let pose = d.pose(bass, 0.);
+                    [-1., 1.].map(|s| ((pose.arm(false, s).2.y - pose.hip.y) / 8.).round() as i8)
+                });
+                gestures.insert(gesture);
+            }
+            let minimum = if bass == 0. { 4 } else { 8 };
+            assert!(gestures.len() >= minimum, "bass {bass}, {gestures:?}");
+        }
+    }
+
+    #[test]
     fn phrases_preserve_support_and_joint_continuity() {
-        let mut max_speed = 0.0_f32;
-        for style in [Steps::Club, Steps::Disco, Steps::Rock, Steps::Sway] {
-            for id in 0..3 {
+        for style in STYLES {
+            for (id, person) in ROSTER.iter().enumerate() {
                 let mut d = dancer(style);
-                d.id = id;
-                d.seed = id as f32 * 2.39996;
+                d.person = person;
+                d.seed = person.seed();
+                d.cue = id % COUNT;
                 let mut last = d.pose(1., 0.);
-                for i in 1..=128 * 40 {
+                for i in 1..=192 * 40 {
                     d.time = i as f32 / 40.;
                     let pose = d.pose(1., 0.);
                     let [left, right] = [-1., 1.].map(|s| pose.leg(s).2);
                     assert!((left.y.max(right.y) + 3.1).abs() < 0.001);
-                    assert!((pose.head - last.head).length() < 3.);
+                    assert!(
+                        (pose.head - last.head).length() < 3.,
+                        "{style:?}, {id}, {}",
+                        d.time
+                    );
                     for side in [-1., 1.] {
                         let (shoulder, elbow, wrist, _) = pose.arm(false, side);
                         assert!(((elbow - shoulder).length() - 16.2).abs() < 0.001);
                         assert!((9.3..14.41).contains(&(wrist - elbow).length()));
                         let old = last.arm(false, side).2;
-                        max_speed = max_speed.max((old - wrist).length() * 40.);
+                        let speed = (old - wrist).length() * 40.;
+                        assert!(speed < 150., "{style:?}, {id}, {}, speed {speed}", d.time);
                     }
                     last = pose;
                 }
             }
         }
-        assert!(max_speed < 150., "peak wrist speed {max_speed}");
     }
 }

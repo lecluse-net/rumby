@@ -5,6 +5,7 @@ use super::ambience::{self, Mode, Settings, Theme};
 mod cathedral;
 mod club;
 mod dancers;
+mod disco;
 mod festival;
 mod floor;
 mod scenes;
@@ -317,6 +318,7 @@ pub(super) struct Show {
     daylight: cathedral::Daylight,
     beats: f32,
     groove: dancers::Groove,
+    cast: dancers::Cast,
     dance: f32,
     rock: f32,
     gothic: f32,
@@ -402,6 +404,9 @@ impl Show {
             || (self.program_key.is_none() && key.0.is_some());
         self.program_key = Some(key);
         let changed = theme_changed || self.tunnel.clock.is_some_and(|(track, _)| track != version);
+        if self.tunnel.clock.is_none_or(|(track, _)| track != version) {
+            self.cast.change();
+        }
         let dt = self.tunnel.advance(version, position, levels, lights);
         if changed {
             self.energy = 0.4;
@@ -476,17 +481,16 @@ impl Show {
         if first || changed || self.background.elapsed >= self.background.duration {
             if first {
                 self.program = random_index(swarm::PROGRAMS);
-                self.scenes_before_flight = random_index(6);
+                self.scenes_before_flight = 1 + random_index(2);
             }
             // Keep the longer drone shows in regular rotation as the catalogue grows.
             let next = if self.scenes_before_flight == 0
-                && !theme_changed
                 && !self.style.gentle()
                 && (first || self.background.current != Drones)
             {
                 self.flight = 0.;
                 self.program = (self.program + 1) % swarm::PROGRAMS;
-                self.scenes_before_flight = 5 + random_index(3);
+                self.scenes_before_flight = 2 + random_index(2);
                 Drones
             } else {
                 self.scenes_before_flight = self.scenes_before_flight.saturating_sub(1);
@@ -726,6 +730,15 @@ pub(super) fn paint_stage(ui: &Ui, bounds: Rect, colors: Palette, mut stage: Sta
             let floor_gain =
                 (0.87 + (stage.levels[0] + stage.levels[1]) * 0.065) * stage.show.dance;
             rig.floor(&mut mesh, floor_gain);
+        }
+        if side == 1 && !illustrated && style.selection.main == Some(Theme::Disco) {
+            disco::paint(
+                &mut mesh,
+                sky,
+                stage.show.beats,
+                lights.pulse,
+                1. - club.drones,
+            );
         }
         // Draw the whole swarm in depth order above both halves of the floor.
         if side == 1 && swarm > 0.0 {
@@ -1239,6 +1252,30 @@ mod tests {
             assert_eq!(flights.len(), swarm::PROGRAMS);
         }
         assert_eq!(seen.len(), 24);
+    }
+
+    #[test]
+    fn drone_interval_survives_changes_of_theme() {
+        let mut show = Show::default();
+        let mut gap = 0;
+        let mut flights = 0;
+        for track in 0..48 {
+            show.style.selection.main = Some(if track % 2 == 0 {
+                Theme::Techno
+            } else {
+                Theme::Disco
+            });
+            show.advance(track, 0., [0.6; 2], Lights::default());
+            if show.background.current == Background::Drones {
+                let range = if flights == 0 { 1..=2 } else { 2..=3 };
+                assert!(range.contains(&gap));
+                flights += 1;
+                gap = 0;
+            } else {
+                gap += 1;
+            }
+        }
+        assert!(flights >= 12);
     }
 
     #[test]

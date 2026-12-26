@@ -41,12 +41,26 @@ The 22 themes combine 15 illustrated backgrounds and seven fully animated scenes
 
 Genre matching works offline. A soundtrack tag can select Cinema even for an artist normally associated with Metal. In dance scenes, regular bass hits take priority over a tagged tempo. Stereo levels drive lights on each side. Turn down effect intensity and bass response or enable **Reduce rapid effects** for calmer visuals.
 
+## Animation quality
+
+Choose **Settings → Karaoke → Visual effects → Animation quality**. All four settings use physical display pixels for the dancers up to 4K, subject to the graphics device’s texture limit. They keep the same cast, choreography, drone formations, lighting and lyric timing.
+
+| Quality | Animation timing |
+| --- | --- |
+| **Automatic** (default) | Starts at High. Steps down one level after at least 12 seconds of sustained overload and back up one level after at least 8 seconds of smooth rendering with spare capacity. |
+| **High** | Updates the dancers on every new playback frame. Locks the highest quality. |
+| **Balanced** | Updates the dancers up to 30 times per second while the stage continues at its usual cadence. |
+| **Economy** | Updates the dancers up to 20 times per second and requests a stage refresh about every 33 ms. Other interface activity can trigger extra refreshes. |
+
+The lower refresh rates can make movement look less smooth. Use **High** to prevent automatic changes. **Reduce rapid effects** remains a separate preference.
+
 ## How the visuals follow the music
 
 - **Stage lighting.** In illustrated scenes, lights follow the visible lamps, candles, or windows. On the Rock stage, bass widens the beams while treble reveals narrow rays. Smoke jets fire in two waves. Reducing rapid effects keeps the haze and turns off the jets.
-- **Dance floor.** Disco, funk, electronic music, and fast pop can trigger illuminated glass tiles. Patterns change every 24 beats. Dancers sway during breaks, step on alternate beats as the music returns, then move on every beat. In Techno and Trance, the festival stage adds arches, lasers, and a mechanical sun.
-- **Drones.** A fleet of 160 drones forms 56 shapes across eight routines. Each routine lasts up to three and a half minutes. Tempo controls color waves independently of flight speed. The dancers dim while the formation is visible.
-- **Scenery.** The player varies the opening scene and remembers those it has shown. The 24 animated settings last between 117 and 153 seconds each with three-second fades. Gentler passages can bring lanterns, fireflies, or petals. Faster passages can trigger fireworks or comets.
+- **Dance floor.** Disco, funk, electronic music, and fast pop can trigger illuminated glass tiles. Patterns change every 24 beats. In Techno and Trance, the festival stage keeps its lasers and brings in the arches and mechanical sun for one in six lighting sequences on average. They fade out during drone flights. The Disco theme features a rotating mirror ball that reflects blue and pink light.
+- **Dancers.** Rumby picks 17 of 50 characters for each track. Everyone sits out the next track and keeps their own look, favourite steps and sense of timing when they return. Some stay low or move at half speed while others bounce on the beat. Two or three people at a time take the bigger gestures. Pairs in the two full rows sometimes mirror a step and trade places. The two spectators at the edges stay in place.
+- **Drones.** A fleet of 160 drones forms 56 shapes across eight routines. The first flight follows one or two scenes. Two or three scenes separate subsequent flights. Each routine lasts up to three and a half minutes. Gentle themes and **Reduce rapid effects** suppress flights. Tempo controls color waves independently of flight speed. The dancers dim while the formation is visible.
+- **Scenery.** The player varies the opening scene and remembers those it has shown. The 23 scenes other than drone flights last between 117 and 153 seconds each with three-second fades. Gentler passages can bring lanterns, fireflies, or petals. Faster passages can trigger fireworks or comets.
 - **Lighting only.** With **No background image**, six lighting sequences rotate every 48 beats and crossfade over the final three beats. The year influences the palette, moving from warm tones before 1980 to neon through 1999 and cyan and pink for later releases.
 
 ## Instrumental playback

@@ -7,19 +7,62 @@ use eframe::egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use std::f32::consts::{PI, TAU};
 
 impl Club<'_> {
-    pub(super) fn festival(&self, mesh: &mut Mesh) {
+    pub(super) fn festival(&self, mesh: &mut Mesh, ornaments: f32) {
+        let [_, b, c] = self.colors;
+        let gold = Color32::from_rgb(255, 172, 54);
+        let beat = self.beat;
+        let t = beat % 32.;
+        // Close the fans for the build, then release them over the downbeat.
+        let open = ease(t / 1.5) * (1. - ease((t - 24.) / 8.));
+        let drop = ease(t / 0.55) * (1. - ease((t - 1.) / 6.));
+        if ornaments > 0. {
+            let start = mesh.vertices.len();
+            self.arches_and_sun(mesh, drop);
+            for v in &mut mesh.vertices[start..] {
+                v.color = v.color.gamma_multiply(ornaments);
+            }
+        }
+        for sign in [-1., 1.] {
+            let at = |x, y| self.at(sign * x, y);
+            // Opposing banks pivot out of the way as a drone formation arrives.
+            let origin = at(0.31, 0.64);
+            for i in 0..12 {
+                let u = i as f32 / 11.;
+                let slope = (beat * TAU / 8. + self.drones * sign).sin();
+                let x = 0.52 + 0.33 * slope + (u - 0.5) * open * 1.74;
+                let tip = at(x + (0.76 + u * 0.55 - x) * self.drones, 0.04 + 0.23 * u);
+                let color = if i % 4 == 0 {
+                    Color32::WHITE
+                } else {
+                    c.lerp_to_gamma(b, u)
+                };
+                let chase = (0.5 + 0.5 * (beat * PI - u * 6.).cos()).powi(4);
+                self.shaft(
+                    mesh,
+                    origin,
+                    tip,
+                    0.0027,
+                    color,
+                    (0.32 + 0.4 * chase + 0.28 * drop) * (0.4 + 0.6 * open),
+                );
+            }
+            if t < 6. {
+                for j in 0..3 {
+                    let base = at(0.40 + 0.25 * j as f32, 0.675);
+                    self.sparks(mesh, base, sign, t - j as f32 * 0.4, gold);
+                }
+            }
+        }
+    }
+
+    fn arches_and_sun(&self, mesh: &mut Mesh, drop: f32) {
         let h = self.frame.height();
         let [a, b, c] = self.colors;
         let gold = Color32::from_rgb(255, 172, 54);
         let beat = self.beat;
         let audio = self.stage.lights;
-        let t = beat % 32.;
-        // Close the fans for the build, then release them over the downbeat.
-        let open = ease(t / 1.5) * (1. - ease((t - 24.) / 8.));
-        let drop = ease(t / 0.55) * (1. - ease((t - 1.) / 6.));
         let portal = self.at(0., 0.405);
         let r = h * 0.159;
-        let core = mesh.vertices.len();
         halo(mesh, portal, r * 1.72, a.additive().gamma_multiply(0.52));
         // Two counter-rotating filigree wheels with independently chasing tips.
         for ring in 0..2 {
@@ -43,9 +86,6 @@ impl Club<'_> {
                 }
                 halo(mesh, tip, 0.012 * h, color);
             }
-        }
-        for v in &mut mesh.vertices[core..] {
-            v.color = v.color.gamma_multiply(1. - self.drones);
         }
         for sign in [-1., 1.] {
             let at = |x, y| self.at(sign * x, y);
@@ -98,34 +138,6 @@ impl Club<'_> {
                         -0.07,
                     );
                     self.shaft(mesh, crest, tip, 0.025, c, 0.37 + 0.35 * chase + 0.2 * drop);
-                }
-            }
-            // Opposing banks pivot out of the way as a drone formation arrives.
-            let origin = at(0.31, 0.64);
-            for i in 0..12 {
-                let u = i as f32 / 11.;
-                let slope = (beat * TAU / 8. + self.drones * sign).sin();
-                let x = 0.52 + 0.33 * slope + (u - 0.5) * open * 1.74;
-                let tip = at(x + (0.76 + u * 0.55 - x) * self.drones, 0.04 + 0.23 * u);
-                let color = if i % 4 == 0 {
-                    Color32::WHITE
-                } else {
-                    c.lerp_to_gamma(b, u)
-                };
-                let chase = (0.5 + 0.5 * (beat * PI - u * 6.).cos()).powi(4);
-                self.shaft(
-                    mesh,
-                    origin,
-                    tip,
-                    0.0027,
-                    color,
-                    (0.32 + 0.4 * chase + 0.28 * drop) * (0.4 + 0.6 * open),
-                );
-            }
-            if t < 6. {
-                for j in 0..3 {
-                    let base = at(0.40 + 0.25 * j as f32, 0.675);
-                    self.sparks(mesh, base, sign, t - j as f32 * 0.4, gold);
                 }
             }
         }

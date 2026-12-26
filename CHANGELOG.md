@@ -13,11 +13,14 @@ Changes are grouped by Git tag. Dates are the dates of the tagged commits. The d
 
 ### Changed
 
+- Karaoke dancers render at physical display resolution up to 4K. Automatic animation quality starts at High and adjusts the refresh rate under sustained load. High, Balanced and Economy are also available as fixed settings.
+- Drone flights appear more often in karaoke. The festival arches and sun now appear only during selected lighting sequences. The Disco mirror ball has curved rows of rotating mirrors and moving reflections.
 - Local browsing becomes available before automatic online lookups finish. A failed lookup leaves the scanned collection available. Rumby stores downloaded lyrics in the local index and prefers lyrics supplied with the track.
 - Server playback uses catalog metadata and server artwork. Rumby displays embedded lyrics automatically in the Lyrics panel and in karaoke without opening an extra stream for lyrics.
 - Playback across all music servers buffers more audio and allows longer stalls. Rumby keeps cached tracks available and retries affected servers after a connection outage.
 - Catalog reads, cover downloads, online metadata and lyrics lookups, and the initial instrumental model download retry temporary failures. Playlist changes are sent only once.
 - Plex and OpenSubsonic imports retain genre, year, and artwork references when supplied. Server artwork is cached separately for each source.
+- The karaoke dance floor now rotates 50 individual characters through 17 places. Each has a distinct look and favourite steps. Dancers share ten new moves, take turns with the bigger gestures and sometimes trade places with a partner.
 
 ## 1.0.3 — 2026-12-24
 

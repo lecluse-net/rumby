@@ -94,9 +94,22 @@ impl<'a> Club<'a> {
         style.image().is_none() && !style.gentle() && !style.gothic
     }
 
+    fn ornaments(&self) -> f32 {
+        self.looks
+            .iter()
+            .filter(|(look, _)| *look == Rosettes)
+            .map(|(_, mix)| mix)
+            .sum::<f32>()
+            * (1. - self.drones)
+    }
+
     pub(super) fn focus(&self) -> f32 {
         if self.active() {
-            self.drones.max(f32::from(self.stage.show.style.festival))
+            if self.stage.show.style.festival {
+                self.drones + self.ornaments()
+            } else {
+                self.drones
+            }
         } else {
             0.
         }
@@ -313,7 +326,7 @@ impl<'a> Club<'a> {
             }
         }
         if festival {
-            self.festival(mesh);
+            self.festival(mesh, self.ornaments());
         }
         // When the rig dims for the drones, retain a low wash behind the
         // dancers. Its upper edge stays below the formation.
@@ -575,6 +588,26 @@ mod tests {
     }
 
     #[test]
+    fn festival_ornaments_follow_one_in_six_phrases_and_yield_to_drones() {
+        let mut stage = music("Techno", Mode::Procedural);
+        let mut appearances = 0;
+        for offset in 0..LOOKS {
+            stage.show.club_offset = offset;
+            let club = Club::new(&stage, frame());
+            if club.ornaments() == 1. {
+                appearances += 1;
+                stage.show.beats = LIGHT_PATTERN_BEATS - 1.5;
+                assert_eq!(Club::new(&stage, frame()).ornaments(), 0.5);
+                stage.show.beats = 0.;
+                stage.show.background.current = Background::Drones;
+                assert_eq!(Club::new(&stage, frame()).ornaments(), 0.);
+                stage.show.background.current = Background::Prism;
+            }
+        }
+        assert_eq!(appearances * 6, LOOKS);
+    }
+
+    #[test]
     fn all_six_looks_crossfade_and_keep_valid_geometry_on_the_drop() {
         let mut stage = music("Trance", Mode::Procedural);
         for offset in 0..LOOKS {
@@ -621,6 +654,44 @@ mod tests {
         assert_ne!(mesh.texture_id, egui::TextureId::default());
         assert_eq!(mesh.indices.len(), 6);
         assert!(mesh.vertices.iter().all(|v| v.color.a() == 128));
+    }
+
+    #[test]
+    fn crowd_reuses_uhd_texture_until_the_next_animation_tick() {
+        use super::super::super::Quality;
+        let ctx = egui::Context::default();
+        let mut stage = music("Techno", Mode::Procedural);
+        let mut render = |quality, time: f32, width| {
+            stage.show.style.settings.quality = quality;
+            stage.show.seconds = time;
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, width * 9. / 16.));
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    max_texture_side: Some(4096),
+                    ..Default::default()
+                },
+                |ui| {
+                    Club::new(&stage, rect).audience(ui, 0.9);
+                },
+            );
+            let egui::Shape::Mesh(mesh) = &out.shapes[0].shape else {
+                panic!()
+            };
+            out.textures_delta
+                .set
+                .iter()
+                .find(|(id, _)| *id == mesh.texture_id)
+                .map(|(_, delta)| delta.image.size())
+        };
+        assert_eq!(render(Quality::High, 0., 3840.), Some([3840, 1469]));
+        assert_eq!(render(Quality::High, 0., 3840.), None);
+        assert_eq!(render(Quality::High, 0.01, 3840.), Some([3840, 1469]));
+        assert_eq!(render(Quality::Balanced, 0.01, 3840.), Some([3840, 1469]));
+        assert_eq!(render(Quality::Balanced, 0.02, 3840.), None);
+        assert_eq!(render(Quality::Balanced, 0.04, 3840.), Some([3840, 1469]));
+        assert_eq!(render(Quality::Economy, 0., 3840.), Some([3840, 1469]));
+        assert_eq!(render(Quality::Economy, 0.04, 3840.), None);
+        assert_eq!(render(Quality::Economy, 0.04, 1280.), Some([1280, 490]));
     }
 
     #[test]

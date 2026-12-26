@@ -40,47 +40,6 @@ impl Rig<'_> {
                     );
                 }
             }
-            Some(Disco) if self.sign < 0. => {
-                let r = height.min(self.axes.x) * 0.18;
-                let center = sky.center_top() + vec2(0., r * 1.44);
-                line(
-                    mesh,
-                    sky.center_top(),
-                    center,
-                    1.,
-                    Color32::GRAY.gamma_multiply(gain),
-                );
-                halo(mesh, center, r * 2., colors[1].gamma_multiply(gain * 0.42));
-                // Project the visible hemisphere of a rotating mirror ball.
-                for row in 0..16 {
-                    let lat = ((row as f32 + 0.5) / 16. - 0.5) * TAU * 0.5;
-                    for col in 0..32 {
-                        let angle = (col as f32 / 32. + beat / 24.).fract() * TAU;
-                        if angle.cos() <= 0. {
-                            continue;
-                        }
-                        let dir = vec2(lat.cos() * angle.sin(), lat.sin());
-                        let p = center + dir * r;
-                        let size = vec2(angle.cos(), 1.) * lat.cos() * r * 0.165;
-                        let highlight = (1. - (dir - vec2(-0.3, -0.4)).length()).max(0.).powi(3);
-                        let sparkle = (col as f32 * 9.3 + row as f32 * 5.2 + beat).sin().powi(14);
-                        let c =
-                            colors[row % 4].lerp_to_gamma(Color32::WHITE, 0.42 + 0.55 * highlight);
-                        mesh.add_colored_rect(
-                            Rect::from_center_size(p, size),
-                            c.gamma_multiply(gain * (0.25 + 0.58 * highlight + 0.4 * sparkle)),
-                        );
-                        if sparkle > 0.9 {
-                            halo(
-                                mesh,
-                                p,
-                                0.28 * r,
-                                Color32::WHITE.gamma_multiply(gain * sparkle * 0.66),
-                            );
-                        }
-                    }
-                }
-            }
             Some(Pop | Techno | Electro) => {
                 let techno = self.show.style.selection.main == Some(Techno);
                 let cols = if techno { 5 } else { 12 };
