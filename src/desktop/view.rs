@@ -2111,38 +2111,22 @@ impl Desktop {
             }
             self.instrumental_button(ui);
         });
-        if self.loading_details {
-            ui.spinner();
-            return;
-        }
-        if self.lyrics.is_empty() {
-            if let Some(track) = &self.current {
-                if matches!(track.source, TrackSource::File(_)) {
-                    ui.label(muted(ui, tr("Aucune parole disponible.")));
-                } else if ui
-                    .button(tr("Lire les paroles intégrées au flux"))
-                    .clicked()
-                {
-                    let track = track.clone();
-                    let server = self.server.clone();
-                    let version = self.detail_version;
-                    self.loading_details = true;
-                    self.background(ui.ctx(), move || {
-                        super::Message::StreamLyrics(
-                            version,
-                            super::library::stream_lyrics(&track, server.as_ref()),
-                        )
-                    });
-                }
+        let Some(lyrics) = self.analysis.lyrics() else {
+            if self.current.is_some() {
+                ui.spinner();
             }
             return;
+        };
+        if lyrics.is_empty() {
+            ui.label(muted(ui, tr("Aucune parole disponible.")));
+            return;
         }
-        let active = super::karaoke::active_line(&self.lyrics, self.playback.position());
+        let active = super::karaoke::active_line(lyrics, self.playback.position());
         ScrollArea::vertical()
             .id_salt(("lyrics", self.detail_version))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (index, lyric) in self.lyrics.iter().enumerate() {
+                for (index, lyric) in lyrics.iter().enumerate() {
                     let text = if Some(index) == active {
                         RichText::new(&lyric.text).strong().color(colors.highlight)
                     } else {
@@ -2288,7 +2272,7 @@ impl Desktop {
             &mut position,
             self.playback.duration,
             self.current.is_some(),
-            self.waveform.peaks(),
+            self.analysis.peaks(),
         );
         if seek.changed() {
             self.pending_seek = Some(position);

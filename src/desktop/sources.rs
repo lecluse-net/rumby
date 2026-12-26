@@ -552,7 +552,7 @@ impl Desktop {
             self.stop_playback();
             self.current = None;
             self.detail_version += 1;
-            self.lyrics.clear();
+            self.analysis = Default::default();
             self.cover = None;
             self.karaoke.toggle(ctx, false);
         }

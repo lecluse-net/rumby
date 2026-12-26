@@ -14,7 +14,7 @@ Changes are grouped by Git tag. Dates are the dates of the tagged commits. The d
 ### Changed
 
 - Local browsing becomes available before automatic online lookups finish. A failed lookup leaves the scanned collection available. Rumby stores downloaded lyrics in the local index and prefers lyrics supplied with the track.
-- Server playback uses catalog metadata and server artwork. Rumby no longer reopens the audio stream automatically to inspect tags or extract artwork. Choose **Read lyrics embedded in the stream** in the Lyrics panel to read embedded lyrics for the current server track.
+- Server playback uses catalog metadata and server artwork. Rumby displays embedded lyrics automatically in the Lyrics panel and in karaoke without opening an extra stream for lyrics.
 - Plex and OpenSubsonic imports retain genre, year, and artwork references when supplied. Server artwork is cached separately for each source.
 
 ## 1.0.3 — 2026-12-24

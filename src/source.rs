@@ -1,7 +1,5 @@
 use std::env;
 #[cfg(feature = "desktop")]
-use std::fs::File;
-#[cfg(feature = "desktop")]
 use std::io::Read;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -49,12 +47,6 @@ pub enum Source {
     File(PathBuf),
 }
 
-#[cfg(feature = "desktop")]
-pub struct Input {
-    pub reader: Box<dyn Read + Send>,
-    _download: Option<Process>,
-}
-
 #[derive(Clone)]
 pub struct Emby {
     pub base: String,
@@ -67,21 +59,6 @@ impl Source {
         let token =
             env::var("EMBY_TOKEN").map_err(|_| "Renseigner EMBY_TOKEN dans l’environnement.")?;
         Emby::new(base, token)
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn open(&self) -> Result<Input> {
-        match self {
-            #[cfg(feature = "desktop")]
-            Self::Remote(source, id) => crate::desktop::sources::resolve(source, id)?.open(),
-            Self::File(path) => Ok(Input {
-                reader: Box::new(File::open(path).map_err(|err| {
-                    io::Error::new(err.kind(), format!("{} ({err})", path.display()))
-                })?),
-                _download: None,
-            }),
-            Self::Emby(id) => self.emby()?.open(id),
-        }
     }
 }
 
@@ -111,17 +88,13 @@ impl Emby {
         Ok(Self { base, token })
     }
 
-    #[cfg(feature = "desktop")]
-    pub fn open(&self, id: &str) -> Result<Input> {
+    pub fn audio_request(&self, id: &str) -> Result<Request> {
         if !valid_item_id(id) {
             return Err("Identifiant de piste Emby invalide.".into());
         }
-        let mut command = self.command(&format!("/Audio/{id}/stream?Static=true"));
-        command.arg("--show-error");
-        let mut download = self.request(command)?;
-        Ok(Input {
-            reader: Box::new(download.0.stdout.take().unwrap()),
-            _download: Some(download),
+        Ok(Request {
+            url: format!("{}/Audio/{id}/stream?Static=true", self.base),
+            header: Some(format!("X-Emby-Token: {}", self.token)),
         })
     }
 
@@ -238,13 +211,6 @@ impl Emby {
     }
 
     #[cfg(feature = "desktop")]
-    fn command(&self, uri: &str) -> Command {
-        let mut curl = self.curl(uri, CONNECT_TIMEOUT);
-        curl.args(["--speed-limit", "1", "--speed-time", "15", "--header", "@-"]);
-        curl
-    }
-
-    #[cfg(feature = "desktop")]
     fn curl(&self, uri: &str, connect_timeout: &str) -> Command {
         let url = format!("{}{uri}", self.base);
         let mut curl = crate::platform::command("curl");
@@ -267,18 +233,6 @@ impl Emby {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         curl
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn request(&self, mut command: Command) -> io::Result<Process> {
-        let mut response = Process::start(&mut command)?;
-        // Provide the header on stdin so the token stays out of the command line.
-        writeln!(
-            response.0.stdin.take().unwrap(),
-            "X-Emby-Token: {}",
-            self.token
-        )?;
-        Ok(response)
     }
 }
 
@@ -352,15 +306,6 @@ impl Request {
             writeln!(stdin, "header = \"{}\"", quote(header))?;
         }
         Ok(child)
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn open(&self) -> Result<Input> {
-        let mut download = self.start(self.command())?;
-        Ok(Input {
-            reader: Box::new(download.0.stdout.take().unwrap()),
-            _download: Some(download),
-        })
     }
 
     #[cfg(feature = "desktop")]

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
-use crate::source::{Emby, EmbyHttpError, Source, valid_item_id};
+use crate::source::{Emby, EmbyHttpError, valid_item_id};
 
 use super::catalog::{Cache, cover_bytes};
 use super::filters::QualityFilter;
@@ -1224,17 +1224,10 @@ fn ogg_comments<T: Default>(
     }
 }
 
-// A server catalogue is authoritative. Only an explicit request for embedded
-// lyrics may open a second audio stream, and it never updates catalogue fields.
-pub(super) fn stream_lyrics(track: &Track, server: Option<&Server>) -> Vec<Lyric> {
-    let input = match &track.source {
-        TrackSource::Emby(id) => server.and_then(|s| s.emby.open(id).ok()),
-        TrackSource::Remote(source, id) => Source::Remote(source.clone(), id.clone()).open().ok(),
-        TrackSource::File(_) => None,
-    };
-    input
-        .and_then(|mut i| read_tags_inner(&mut i.reader, false).ok())
-        .map(|d| d.lyrics)
+// Only lyrics come from the stream. The server supplies all catalog fields and artwork.
+pub(super) fn embedded_lyrics(mut input: impl Read) -> Vec<Lyric> {
+    read_tags_inner(&mut input, false)
+        .map(|details| details.lyrics)
         .unwrap_or_default()
 }
 
@@ -1332,6 +1325,10 @@ fn read_tags_inner(input: &mut impl Read, cover: bool) -> Result<Details> {
             input.read_exact(&mut data)?;
             if kind == 4 {
                 details.lyrics = comments(&data, &mut details.music).unwrap_or_default();
+                // The FLAC comment block can precede a large picture or padding.
+                if !cover {
+                    break;
+                }
             } else if details.cover.is_none() {
                 details.cover = picture(&data);
             }

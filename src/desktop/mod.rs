@@ -49,9 +49,7 @@ use catalog::{Cache, Catalog};
 use columns::{ArtistAlbumOrder, ColumnContext, TrackOrder};
 use filters::{PlaylistFacets, PlaylistFilters, QualityFilter};
 pub(crate) use library::TrackSource;
-use library::{
-    Artwork, CoverKey, Details, Folder, Item, Lyric, PAGE_SIZE, Page, Query, Server, Track,
-};
+use library::{Artwork, CoverKey, Details, Folder, Item, PAGE_SIZE, Page, Query, Server, Track};
 use playback::{Playback, Settings};
 use preferences::{
     Folders, InterfacePreferences, MIN_WINDOW_SIZE, NavigationSection, PlaybackModes, Preferences,
@@ -303,7 +301,6 @@ enum Message {
     SyncFinished(u64, std::result::Result<(), String>),
     Page(Slot, u64, std::result::Result<ListingPage, String>),
     Details(u64, Details),
-    StreamLyrics(u64, Vec<Lyric>),
     LargeCover(u64, Option<egui::ColorImage>),
     PlayingCover(u64, Option<egui::ColorImage>),
     SelectionCover(u64, Option<egui::ColorImage>),
@@ -445,13 +442,11 @@ struct Desktop {
     requested_playing_cover: bool,
     artwork_window: Option<artwork::ArtworkWindow>,
     artwork_version: u64,
-    lyrics: Vec<Lyric>,
-    loading_details: bool,
     lyric_line: Option<usize>,
     instrumental: instrumental::Mode,
     karaoke: karaoke::Karaoke,
     playback: Playback,
-    waveform: waveform::Waveform,
+    analysis: waveform::TrackAnalysis,
     #[cfg(not(any(windows, target_os = "macos")))]
     media_keys: Option<media_keys::MediaKeys>,
     pending_seek: Option<f64>,
@@ -574,13 +569,11 @@ impl Desktop {
             requested_playing_cover: false,
             artwork_window: None,
             artwork_version: 0,
-            lyrics: Vec::new(),
-            loading_details: false,
             lyric_line: None,
             instrumental: instrumental::Mode::Original,
             karaoke: karaoke::Karaoke::default(),
             playback: Playback::new(ctx),
-            waveform: waveform::Waveform::default(),
+            analysis: waveform::TrackAnalysis::default(),
             #[cfg(not(any(windows, target_os = "macos")))]
             media_keys,
             pending_seek: None,
@@ -1301,14 +1294,12 @@ impl Desktop {
         {
             self.playback.stop();
             self.current = None;
-            self.waveform = waveform::Waveform::default();
+            self.analysis = waveform::TrackAnalysis::default();
             self.follow_playing = false;
             self.cover = None;
             self.playing_artwork = None;
-            self.lyrics.clear();
             self.instrumental = instrumental::Mode::Original;
             self.detail_version += 1;
-            self.loading_details = false;
         }
     }
 
@@ -1944,9 +1935,7 @@ impl Desktop {
         self.cover = None;
         self.playing_artwork = None;
         self.requested_playing_cover = false;
-        self.lyrics.clear();
         self.lyric_line = None;
-        self.loading_details = true;
         self.pending_seek = None;
         self.playback.duration = track.duration;
         let catalog_item = match &track.source {
@@ -1963,7 +1952,7 @@ impl Desktop {
         };
         self.current = Some(track.clone());
         self.restart(position);
-        self.waveform.load(&track.source, self.server.as_ref(), ctx);
+        self.analysis.load(&track.source, self.server.as_ref(), ctx);
         let server = self.server.clone();
         let cache = if !matches!(track.source, TrackSource::Emby(_)) {
             self.sources.cache.clone()
@@ -2316,19 +2305,9 @@ impl Desktop {
                 }
                 music.year = music.year.or(details.music.year);
                 music.bpm = details.music.bpm;
-                self.lyrics = details.lyrics;
-                self.loading_details = false;
+                self.analysis.set_local_lyrics(details.lyrics);
             }
             Message::Details(..) => {}
-            Message::StreamLyrics(version, lyrics) => {
-                if version == self.detail_version {
-                    self.lyrics = lyrics;
-                    self.loading_details = false;
-                    if self.lyrics.is_empty() {
-                        self.error = Some(tr("Aucune parole intégrée.").into());
-                    }
-                }
-            }
             Message::LargeCover(version, image) => self.finish_artwork(version, image, ctx),
             Message::PlayingCover(version, image) if version == self.detail_version => {
                 if let Some(image) = image
@@ -2500,7 +2479,7 @@ impl Desktop {
     }
 
     fn handle_window_input(&mut self, ctx: &Context) {
-        self.waveform.poll();
+        self.analysis.poll();
         if let Some(save_at) = self.save_interface_at {
             let remaining = save_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

@@ -224,7 +224,8 @@ impl Desktop {
         self.karaoke
             .show
             .envelope(position, self.playback.duration, levels);
-        let has_lyrics = self.lyrics.iter().any(|line| !line.text.trim().is_empty());
+        let lyrics = self.analysis.lyrics().unwrap_or_default();
+        let has_lyrics = lyrics.iter().any(|line| !line.text.trim().is_empty());
         let stage = Stage {
             instrumental: ctx.animate_bool_with_time(
                 Id::new("karaoke-instrumental"),
@@ -234,9 +235,9 @@ impl Desktop {
             levels,
             lights,
             show: self.karaoke.show,
-            entry: entry_signal(&self.lyrics, position),
+            entry: entry_signal(lyrics, position),
         };
-        let cue = cue(&self.lyrics, position, self.playback.duration);
+        let cue = cue(lyrics, position, self.playback.duration);
         if self.playback.playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -292,10 +293,10 @@ impl Desktop {
             meters::with_timeline(ui, stage.levels, |ui| self.transport_timeline(ui));
             ui.add_space(8.0);
             measured = !ui.is_sizing_pass();
-            if has_lyrics {
+            if has_lyrics && let Some(lyrics) = self.analysis.lyrics() {
                 untimed_reference = ui
                     .push_id(("karaoke-track", version), |ui| {
-                        lyrics_view(ui, &self.lyrics, active, scroll).inner
+                        lyrics_view(ui, lyrics, active, scroll).inner
                     })
                     .inner;
             }

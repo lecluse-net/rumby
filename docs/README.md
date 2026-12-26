@@ -81,7 +81,7 @@ Choose **Settings → Music sources → + Add source**, select the server type, 
 
 Prefer HTTPS. Rumby stores credentials in the current account’s settings file without encryption. OpenSubsonic credentials can appear in request URLs and server logs. Use a dedicated API key where available.
 
-**Unreleased.** The server provides metadata and artwork. Folder enrichment settings never apply to server tracks. Use **Read lyrics embedded in the stream** in the Lyrics panel to inspect the current track on demand.
+**Unreleased.** The server provides metadata and artwork. Folder enrichment settings never apply to server tracks. When the stream includes supported [lyrics tags](karaoke.md#lyrics), Rumby displays them automatically in the Lyrics panel and in karaoke.
 
 **Emby folder selection.** Select the server and click **Choose folders** if needed. Under **Folders to sync**, clear **Sync entire Emby library**, select the folders to include, and save. Each selection includes its descendants. The scope also applies to the Emby catalog visible to MCP.
 

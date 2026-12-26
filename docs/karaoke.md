@@ -12,7 +12,7 @@ Play a track and open the **Lyrics** panel. Drag the divider under the cover to 
 | FLAC, Ogg Vorbis, Opus | Embedded comments such as `LYRICS`, `SYNCEDLYRICS`, and `UNSYNCEDLYRICS` |
 | M4A, M4B, MP4, ALAC | **Unreleased.** The `lyrics` field exposed by FFprobe |
 | Local file with adjacent text | **Unreleased.** A matching `.lrc` or `.txt` file in the same folder |
-| Media server | **Unreleased behavior.** Choose **Read lyrics embedded in the stream** to inspect ID3, FLAC, or Ogg tags for the current track. The stream must carry those tags. |
+| Media server | Lyrics appear automatically in the Lyrics panel and in karaoke when the stream carries ID3, FLAC, or Ogg lyrics tags. |
 
 For a track named `07 - Tide.flac`, save `07 - Tide.lrc` or `07 - Tide.txt` beside it. Use UTF-8 and keep each file at or below 1 MiB. A timed LRC line starts with a timestamp such as `[00:12.50]`, followed by the words to display at 12.5 seconds.
 

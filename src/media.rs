@@ -3,13 +3,15 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::Result;
 use crate::source::{Emby, Request, Source};
+
+type InspectStart = Box<dyn FnOnce(&mut dyn Read) + Send>;
 
 pub struct MediaInput {
     location: OsString,
@@ -41,17 +43,15 @@ impl MediaInput {
     }
 
     pub fn emby(server: Emby, id: &str) -> Result<Self> {
-        if !crate::source::valid_item_id(id) {
-            return Err("Identifiant de piste Emby invalide.".into());
-        }
-        Self::remote(Request {
-            url: format!("{}/Audio/{id}/stream?Static=true", server.base),
-            header: Some(format!("X-Emby-Token: {}", server.token)),
-        })
+        Self::remote(server.audio_request(id)?)
     }
 
     pub fn remote(request: Request) -> Result<Self> {
-        let relay = Relay::start(request)?;
+        Self::remote_with_inspector(request, None)
+    }
+
+    pub fn remote_with_inspector(request: Request, inspect: Option<InspectStart>) -> Result<Self> {
+        let relay = Relay::start(request, inspect)?;
         let location = relay.url.clone().into();
         Ok(Self {
             location,
@@ -98,7 +98,7 @@ struct Relay {
 }
 
 impl Relay {
-    fn start(request: Request) -> Result<Self> {
+    fn start(request: Request, inspect: Option<InspectStart>) -> Result<Self> {
         // FFmpeg can seek over HTTP. Relay byte ranges locally and keep the Emby
         // token on curl's stdin so it is absent from FFmpeg's URL and arguments.
         let socket = TcpListener::bind("127.0.0.1:0")?;
@@ -110,6 +110,7 @@ impl Relay {
         let url = format!("http://{}{path}", socket.local_addr()?);
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = stopped.clone();
+        let inspect = Arc::new(Mutex::new(inspect));
 
         let listener = thread::Builder::new().spawn(move || {
             loop {
@@ -120,8 +121,9 @@ impl Relay {
                     Ok((stream, _)) => {
                         let request = request.clone();
                         let path = path.clone();
+                        let inspect = inspect.clone();
                         thread::spawn(move || {
-                            if let Err(err) = forward(stream, &path, &request)
+                            if let Err(err) = forward(stream, &path, &request, &inspect)
                                 && err.kind() != io::ErrorKind::BrokenPipe
                                 && err.kind() != io::ErrorKind::ConnectionReset
                             {
@@ -153,7 +155,12 @@ impl Drop for Relay {
     }
 }
 
-fn forward(mut stream: TcpStream, path: &str, upstream_request: &Request) -> io::Result<()> {
+fn forward(
+    mut stream: TcpStream,
+    path: &str,
+    upstream_request: &Request,
+    inspect: &Mutex<Option<InspectStart>>,
+) -> io::Result<()> {
     // On Windows, accept inherits nonblocking mode from the listener.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -191,17 +198,23 @@ fn forward(mut stream: TcpStream, path: &str, upstream_request: &Request) -> io:
             }
         }
     }
+    let inspect_start = method == "GET"
+        && range.as_deref().is_none_or(|r| r.starts_with("0-"))
+        && inspect.lock().unwrap().is_some();
     let mut curl = upstream_request.command();
     curl.args([
         "--no-fail",
         "--no-location",
         "--include",
-        "--raw",
         "--no-buffer",
         "--http1.1",
         "--suppress-connect-headers",
     ])
     .stderr(Stdio::null());
+    // Let curl unwrap chunked transfer encoding when reading media tags.
+    if !inspect_start {
+        curl.arg("--raw");
+    }
     if method == "HEAD" {
         curl.arg("--head");
     }
@@ -210,7 +223,7 @@ fn forward(mut stream: TcpStream, path: &str, upstream_request: &Request) -> io:
     }
     let mut download = upstream_request.start(curl)?;
     let mut upstream = BufReader::new(download.0.stdout.take().unwrap());
-    let response = match response_headers(&mut upstream) {
+    let response = match response_headers(&mut upstream, inspect_start) {
         Ok(response) => response,
         Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
             // No final headers reached FFmpeg yet. Report a transient upstream failure
@@ -227,12 +240,42 @@ fn forward(mut stream: TcpStream, path: &str, upstream_request: &Request) -> io:
         Err(err) => return Err(err),
     };
     stream.write_all(&response)?;
+    if inspect_start
+        && matches!(
+            response.split(u8::is_ascii_whitespace).nth(1),
+            Some(b"200" | b"206")
+        )
+    {
+        let callback = inspect.lock().unwrap().take();
+        if let Some(callback) = callback {
+            // Forward bytes as the parser reads them. Even if it stops on an invalid
+            // tag, the decoder receives the complete stream in the original order.
+            let prefix = ForwardingReader {
+                input: &mut upstream,
+                output: &mut stream,
+            };
+            callback(&mut BufReader::new(prefix));
+        }
+    }
     io::copy(&mut upstream, &mut stream)?;
     let status = download.0.wait()?;
     if !status.success() {
         return Err(io::Error::other(format!("requête audio ({status})")));
     }
     Ok(())
+}
+
+struct ForwardingReader<'a> {
+    input: &'a mut dyn Read,
+    output: &'a mut dyn Write,
+}
+
+impl Read for ForwardingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buf)?;
+        self.output.write_all(&buf[..n])?;
+        Ok(n)
+    }
 }
 
 fn retryable_gateway_status(curl_code: Option<i32>) -> Option<&'static str> {
@@ -243,7 +286,7 @@ fn retryable_gateway_status(curl_code: Option<i32>) -> Option<&'static str> {
     }
 }
 
-fn response_headers(upstream: &mut impl BufRead) -> io::Result<Vec<u8>> {
+fn response_headers(upstream: &mut impl BufRead, decoded: bool) -> io::Result<Vec<u8>> {
     // Each relay connection serves one request. FFmpeg must open a new connection for the next seek.
     let mut headers = (&mut *upstream).take(64 * 1024);
     let mut line = Vec::new();
@@ -264,6 +307,7 @@ fn response_headers(upstream: &mut impl BufRead) -> io::Result<Vec<u8>> {
             if !name.eq_ignore_ascii_case(b"Connection")
                 && !name.eq_ignore_ascii_case(b"Keep-Alive")
                 && !name.eq_ignore_ascii_case(b"Proxy-Connection")
+                && !(decoded && name.eq_ignore_ascii_case(b"Transfer-Encoding"))
             {
                 response.extend_from_slice(&line);
             }
@@ -319,6 +363,7 @@ mod tests {
                         url: emby.base.clone(),
                         header: None,
                     },
+                    &Mutex::new(None),
                 )
             });
             thread::sleep(Duration::from_millis(50));
@@ -333,7 +378,7 @@ mod tests {
     #[test]
     fn audio_relay_announces_connection_close_and_preserves_the_range() {
         let mut response = &b"HTTP/1.1 103 \r\nLink: </hint>\r\n\r\nHTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/12\r\nContent-Length: 4\r\ncOnNection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n\0Ogg"[..];
-        let forwarded = response_headers(&mut response).unwrap();
+        let forwarded = response_headers(&mut response, false).unwrap();
         assert_eq!(forwarded, b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/12\r\nContent-Length: 4\r\nConnection: close\r\n\r\n");
         assert_eq!(response, b"\0Ogg");
     }
@@ -342,12 +387,12 @@ mod tests {
     fn audio_relay_distinguishes_incomplete_headers_from_an_oversized_response() {
         let mut incomplete = &b"HTTP/1.1 200 OK\r\nContent-Type: "[..];
         assert_eq!(
-            response_headers(&mut incomplete).unwrap_err().kind(),
+            response_headers(&mut incomplete, false).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
         let oversized = vec![b'x'; 65_536];
         assert_eq!(
-            response_headers(&mut oversized.as_slice())
+            response_headers(&mut oversized.as_slice(), false)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
