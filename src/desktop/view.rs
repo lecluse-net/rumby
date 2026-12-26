@@ -2112,7 +2112,7 @@ impl Desktop {
             self.instrumental_button(ui);
         });
         let Some(lyrics) = self.analysis.lyrics() else {
-            if self.current.is_some() {
+            if self.current.is_some() && self.playback.running() {
                 ui.spinner();
             }
             return;

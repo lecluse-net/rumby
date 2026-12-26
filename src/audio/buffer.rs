@@ -1,14 +1,17 @@
+use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Duration;
 
 const BLOCKS_PER_SECOND: usize = 20;
-const QUEUE_BLOCKS: usize = 10 * BLOCKS_PER_SECOND;
 const MAX_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) struct BufferedPcm {
     current: Cursor<Vec<u8>>,
     queue: Receiver<io::Result<Vec<u8>>>,
+    refill_blocks: usize,
+    ready: VecDeque<io::Result<Vec<u8>>>,
 }
 
 impl BufferedPcm {
@@ -22,15 +25,26 @@ impl BufferedPcm {
         rate: u32,
         channels: u8,
         sample_bytes: u8,
+        remote: bool,
     ) -> io::Result<Self> {
         let frame = usize::from(channels) * usize::from(sample_bytes);
-        let frames =
-            (rate as usize / BLOCKS_PER_SECOND).clamp(1, MAX_QUEUE_BYTES / QUEUE_BLOCKS / frame);
-        let block = frames * frame;
+        let block = (rate as usize / BLOCKS_PER_SECOND)
+            .clamp(1, MAX_QUEUE_BYTES / BLOCKS_PER_SECOND / frame)
+            * frame;
+        let ahead = if remote { 30 } else { 10 };
+        let prime = if remote {
+            2 * BLOCKS_PER_SECOND
+        } else {
+            BLOCKS_PER_SECOND / 2
+        };
+        // Bound memory even for multichannel audio at high sample rates.
+        let capacity = MAX_QUEUE_BYTES / block;
+        let prime = prime.min(capacity / 2);
+        let queue_blocks = (ahead * BLOCKS_PER_SECOND).min(capacity - prime);
 
         // Prime before starting the device. Short tracks return as soon as FFmpeg closes.
-        let initial = read_block(&mut decoded, block * (BLOCKS_PER_SECOND / 2))?;
-        let (send, queue) = mpsc::sync_channel(QUEUE_BLOCKS);
+        let initial = read_block(&mut decoded, block * prime)?;
+        let (send, queue) = mpsc::sync_channel(queue_blocks);
         thread::Builder::new()
             .name("rumby-pcm-buffer".into())
             .spawn(move || {
@@ -45,8 +59,50 @@ impl BufferedPcm {
         Ok(Self {
             current: Cursor::new(initial),
             queue,
+            refill_blocks: if remote { prime } else { 0 },
+            ready: VecDeque::new(),
         })
     }
+
+    fn receive(&self) -> io::Result<Vec<u8>> {
+        self.queue.recv().map_err(|_| disconnected())?
+    }
+
+    fn next_block(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(block) = self.ready.pop_front() {
+            return block;
+        }
+        if self.refill_blocks == 0 {
+            return self.receive();
+        }
+        match self.queue.recv_timeout(Duration::from_millis(100)) {
+            Ok(block) => return block,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(disconnected()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        self.refill()
+    }
+
+    fn refill(&mut self) -> io::Result<Vec<u8>> {
+        // After an underrun, rebuild the startup reserve before resuming.
+        // Keep a short tail ahead of its EOF or error, in the original order.
+        let first = self.receive()?;
+        if !first.is_empty() {
+            for _ in 1..self.refill_blocks {
+                let block = self.receive();
+                let finished = !matches!(&block, Ok(bytes) if !bytes.is_empty());
+                self.ready.push_back(block);
+                if finished {
+                    break;
+                }
+            }
+        }
+        Ok(first)
+    }
+}
+
+fn disconnected() -> io::Error {
+    io::Error::other("Remplissage du tampon audio interrompu.")
 }
 
 fn read_block(input: &mut impl Read, size: usize) -> io::Result<Vec<u8>> {
@@ -62,11 +118,7 @@ impl Read for BufferedPcm {
         }
         if self.current.position() as usize == self.current.get_ref().len() {
             // An empty block marks EOF. A disconnected producer alone is an error.
-            let next = self
-                .queue
-                .recv()
-                .map_err(|_| io::Error::other("Remplissage du tampon audio interrompu."))??;
-            self.current = Cursor::new(next);
+            self.current = Cursor::new(self.next_block()?);
         }
         self.current.read(buf)
     }
@@ -75,17 +127,40 @@ impl Read for BufferedPcm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[test]
+    fn remote_underrun_rebuilds_reserve_and_preserves_a_short_tail() {
+        let (send, queue) = mpsc::channel();
+        let mut pcm = BufferedPcm {
+            current: Cursor::new(vec![1]),
+            queue,
+            refill_blocks: 3,
+            ready: VecDeque::new(),
+        };
+        for n in 2..=5 {
+            send.send(Ok(vec![n])).unwrap();
+        }
+        send.send(Ok(Vec::new())).unwrap();
+        assert_eq!(pcm.refill().unwrap(), [2]);
+        assert_eq!(pcm.ready.len(), 2);
+        assert_eq!(pcm.next_block().unwrap(), [3]);
+        assert_eq!(pcm.next_block().unwrap(), [4]);
+        assert_eq!(pcm.refill().unwrap(), [5]);
+        assert!(pcm.next_block().unwrap().is_empty());
+    }
 
     #[test]
     fn preserves_short_tracks_and_partial_final_blocks() {
         for len in [0, 12, 200, 2012, 9000] {
             let bytes: Vec<_> = (0..len).map(|i| i as u8).collect();
-            let mut pcm = BufferedPcm::new(Cursor::new(bytes.clone()), 100, 2, 2).unwrap();
-            let mut played = Vec::new();
-            io::copy(&mut pcm, &mut played).unwrap();
-            assert_eq!(played, bytes);
-            assert_eq!(pcm.read(&mut [0]).unwrap(), 0);
+            for remote in [false, true] {
+                let mut pcm =
+                    BufferedPcm::new(Cursor::new(bytes.clone()), 100, 2, 2, remote).unwrap();
+                let mut played = Vec::new();
+                io::copy(&mut pcm, &mut played).unwrap();
+                assert_eq!(played, bytes);
+                assert_eq!(pcm.read(&mut [0]).unwrap(), 0);
+            }
         }
     }
 
@@ -102,12 +177,13 @@ mod tests {
 
         let (notify, stalled) = mpsc::channel();
         let (resume, wait) = mpsc::channel();
-        let input = io::repeat(42).take(400).chain(Stall(notify, wait));
-        let mut pcm = BufferedPcm::new(input, 100, 2, 2).unwrap();
+        let input = io::repeat(42).take(12_000).chain(Stall(notify, wait));
+        let mut pcm = BufferedPcm::new(input, 100, 2, 2, true).unwrap();
+        assert_eq!(pcm.current.get_ref().len(), 800);
         stalled.recv_timeout(Duration::from_secs(5)).unwrap();
-        let mut audio = [0; 400];
+        let mut audio = [0; 12_000];
         pcm.read_exact(&mut audio).unwrap();
-        assert_eq!(audio, [42; 400]);
+        assert_eq!(audio, [42; 12_000]);
         resume.send(()).unwrap();
         assert_eq!(
             pcm.read(&mut [0]).unwrap_err().to_string(),

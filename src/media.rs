@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::Result;
-use crate::source::{Emby, Request, Source};
+use crate::source::{Emby, Request, STREAM_IDLE_SECONDS, Source, transient_curl_error};
 
 type InspectStart = Box<dyn FnOnce(&mut dyn Read) + Send>;
 
@@ -76,13 +76,15 @@ impl MediaInput {
                     "-max_redirects",
                     "0",
                     "-rw_timeout",
-                    "75000000",
+                    &Duration::from_secs(STREAM_IDLE_SECONDS + 30)
+                        .as_micros()
+                        .to_string(),
                     "-reconnect",
                     "1",
                     "-reconnect_on_http_error",
                     "408,429,500,502,503,504",
                     "-reconnect_delay_max",
-                    "8",
+                    "32",
                 ]);
         } else {
             command.args(["-protocol_whitelist", "file"]);
@@ -281,7 +283,7 @@ impl Read for ForwardingReader<'_> {
 fn retryable_gateway_status(curl_code: Option<i32>) -> Option<&'static str> {
     match curl_code {
         Some(28) => Some("504 Gateway Timeout"),
-        Some(5 | 6 | 7 | 18 | 52 | 55 | 56) => Some("502 Bad Gateway"),
+        code if transient_curl_error(code) => Some("502 Bad Gateway"),
         _ => None,
     }
 }
@@ -455,8 +457,8 @@ mod tests {
                             write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{total}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", total - 1, total - start).unwrap();
                             if attempt == 2 {
                                 stream.write_all(&audio[..8192]).unwrap();
-                                // Longer than the old curl and FFmpeg deadlines.
-                                thread::sleep(Duration::from_secs(21));
+                                // Longer than the former 45-second curl idle timeout.
+                                thread::sleep(Duration::from_secs(50));
                                 stream.write_all(&audio[8192..cut]).unwrap();
                             } else {
                                 stream.write_all(&audio[start..]).unwrap();

@@ -59,6 +59,21 @@ use shuffle::{Selection as ShuffleSelection, Shuffle};
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
+struct SyncFailure {
+    message: String,
+    retry_at: Option<Instant>,
+}
+
+impl SyncFailure {
+    fn new(error: Box<dyn std::error::Error>) -> Self {
+        Self {
+            retry_at: crate::source::transient_error(error.as_ref())
+                .then(|| Instant::now() + Duration::from_secs(60)),
+            message: error.to_string(),
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
     let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!(
         "../../assets/rumby.png"
@@ -275,7 +290,7 @@ enum Message {
     Source(
         u64,
         String,
-        std::result::Result<Vec<sources::Entry>, String>,
+        std::result::Result<Vec<sources::Entry>, SyncFailure>,
     ),
     Instrumental(
         std::sync::Weak<std::sync::atomic::AtomicUsize>,
@@ -288,7 +303,7 @@ enum Message {
     Mcp(mcp::Call),
     McpCompleted(Box<mcp_tools::Completed>),
     McpExport(std::result::Result<Option<PathBuf>, String>),
-    Connection(u64, std::result::Result<Server, String>),
+    Connection(u64, std::result::Result<Server, SyncFailure>),
     Folders(u64, std::result::Result<Vec<Folder>, String>),
     PlaylistEdited(playlist_edit::Completed),
     PlaylistFile(
@@ -298,7 +313,7 @@ enum Message {
     Cached(Cache, std::result::Result<Option<Catalog>, String>),
     Catalog(u64, Arc<Catalog>),
     SyncProgress(u64, String),
-    SyncFinished(u64, std::result::Result<(), String>),
+    SyncFinished(u64, std::result::Result<(), SyncFailure>),
     Page(Slot, u64, std::result::Result<ListingPage, String>),
     Details(u64, Details),
     LargeCover(u64, Option<egui::ColorImage>),
@@ -999,7 +1014,7 @@ impl Desktop {
                     ));
                 })
             })();
-            Message::SyncFinished(version, result.map_err(|err| err.to_string()))
+            Message::SyncFinished(version, result.map_err(SyncFailure::new))
         });
     }
 
@@ -1326,6 +1341,7 @@ impl Desktop {
         let version = self.connection_version;
         self.connection_error = None;
         self.connecting = true;
+        self.next_sync = None;
         let cache = match Cache::for_server(&server) {
             Ok(cache) => Some(cache.with_folders(self.active_folders())),
             Err(error) => {
@@ -1343,7 +1359,7 @@ impl Desktop {
                 let _ = send.send(Message::Cached(cache, previous));
                 loaded_ctx.request_repaint();
             }
-            Message::Connection(version, server.connect().map_err(|err| err.to_string()))
+            Message::Connection(version, server.connect().map_err(SyncFailure::new))
         });
     }
 
@@ -1952,7 +1968,7 @@ impl Desktop {
         };
         self.current = Some(track.clone());
         self.restart(position);
-        self.analysis.load(&track.source, self.server.as_ref(), ctx);
+        self.analysis.select(&track.source, ctx);
         let server = self.server.clone();
         let cache = if !matches!(track.source, TrackSource::Emby(_)) {
             self.sources.cache.clone()
@@ -2138,7 +2154,7 @@ impl Desktop {
                     .library_config(self.emby_account.as_deref())
                     .is_some_and(|c| c.key() == key)
                 {
-                    self.sources.received(version, key, result);
+                    self.sources.received_remote(version, key, result);
                 }
             }
             Message::PlaybackChanged | Message::Shutdown => {}
@@ -2166,14 +2182,9 @@ impl Desktop {
                 self.connecting = false;
                 match result {
                     Ok(server) => self.set_server(server, ctx),
-                    Err(error) => {
-                        if self.server.is_none()
-                            && self.catalog.is_some()
-                            && !error.starts_with("HTTP 401")
-                            && !error.starts_with("HTTP 403")
-                        {
-                            self.next_sync = Some(Instant::now() + Duration::from_secs(60));
-                        }
+                    Err(failure) => {
+                        self.next_sync = failure.retry_at;
+                        let error = failure.message;
                         self.sources
                             .library_error(self.emby_account.as_deref(), error.clone());
                         self.connection_error = Some(error);
@@ -2214,7 +2225,11 @@ impl Desktop {
                             .clear_library_error(self.emby_account.as_deref());
                         tr("Bibliothèque synchronisée").to_string()
                     }
-                    Err(error) => {
+                    Err(failure) => {
+                        if let Some(retry) = failure.retry_at {
+                            self.next_sync = Some(retry);
+                        }
+                        let error = failure.message;
                         self.sources
                             .library_error(self.emby_account.as_deref(), error.clone());
                         eprintln!("Synchronisation Emby · {error}");
@@ -2439,6 +2454,9 @@ impl Desktop {
                 }
             }
         }
+        if self.playback.playing() {
+            self.analysis.playback_started(self.server.as_ref(), ctx);
+        }
         self.record_listening();
         if self.settings.gapless
             && self.playback.running()
@@ -2580,6 +2598,13 @@ impl DesktopApp {
                 desktop.update_background(ctx);
                 let sync = desktop
                     .next_sync
+                    .into_iter()
+                    .chain(
+                        (!desktop.sync_busy())
+                            .then(|| desktop.sources.next_retry())
+                            .flatten(),
+                    )
+                    .min()
                     .map(|next| next.saturating_duration_since(Instant::now()));
                 sync.into_iter()
                     .chain(desktop.playback.running().then_some(PLAYBACK_POLL))

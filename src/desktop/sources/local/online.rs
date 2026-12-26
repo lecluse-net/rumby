@@ -1,7 +1,7 @@
 use super::*;
 use crate::desktop::i18n::tr;
+use crate::source::{READ_BUDGET, Request, not_found};
 use std::collections::HashMap;
-use std::io::Read;
 use std::time::Instant;
 
 fn mbid(id: &str) -> bool {
@@ -128,85 +128,50 @@ fn apply(r: &mut Record, data: &Value) -> bool {
 fn search(query: &str, job: &Job, contact: &str) -> Result<Value> {
     // MusicBrainz limits all workers sharing an IP to one request per second.
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap();
+    let mut last = loop {
+        job.check()?;
+        match LAST.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => break err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(60))
+            }
+        }
+    };
     while last.is_some_and(|at| at.elapsed() < Duration::from_millis(1100)) {
         job.check()?;
         std::thread::sleep(Duration::from_millis(60));
     }
     job.check()?;
-    *last = Some(Instant::now());
     let mut url = url::Url::parse("https://musicbrainz.org/ws/2/recording/")?;
     url.query_pairs_mut()
         .append_pair("query", query)
         .append_pair("fmt", "json")
         .append_pair("limit", "10");
-    let request = crate::source::Request {
+    let request = Request {
         url: url.into(),
         header: Some(format!(
             "User-Agent: Rumby/{} ({contact})",
             env!("CARGO_PKG_VERSION")
         )),
     };
-    let mut command = request.command();
-    command.args(["--max-time", "15"]);
-    let mut child = request.start(command)?;
-    let mut bytes = Vec::new();
-    child
-        .0
-        .stdout
-        .take()
-        .unwrap()
-        .take(4 * 1024 * 1024)
-        .read_to_end(&mut bytes)?;
-    if !child.0.wait()?.success() {
-        return Err(tr("MusicBrainz indisponible.").into());
-    }
+    let bytes = request.lookup(4 * 1024 * 1024, &|| job.check());
+    // Count from the final attempt, including any network retries.
+    *last = Some(Instant::now());
+    let bytes = bytes.map_err(|_| tr("MusicBrainz indisponible."))?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn download(id: &str) -> Result<Option<Vec<u8>>> {
+fn download(id: &str, job: &Job) -> Result<Option<Vec<u8>>> {
     if !mbid(id) {
         return Ok(None);
     }
-    let request = crate::source::Request {
-        url: format!("https://coverartarchive.org/release/{id}/front-1200"),
-        header: None,
-    };
-    let mut command = request.command();
-    command.args([
-        "--location",
-        "--max-redirs",
-        "4",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "20",
-        "--max-filesize",
-        "12582912",
-        "--write-out",
-        "%{http_code}",
-    ]);
-    let mut child = request.start(command)?;
-    let mut bytes = Vec::new();
-    child
-        .0
-        .stdout
-        .take()
-        .unwrap()
-        .take(12 * 1024 * 1024 + 4)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 12 * 1024 * 1024 + 3 {
-        return Err(tr("Pochette trop volumineuse.").into());
+    let url = format!("https://coverartarchive.org/release/{id}/front-1200");
+    match Request::download_https(&url, 12 * 1024 * 1024, READ_BUDGET, &|| job.check()) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if not_found(error.as_ref()) => Ok(None),
+        Err(error) => Err(error),
     }
-    let status = child.0.wait()?;
-    if bytes.ends_with(b"404") {
-        return Ok(None);
-    }
-    if !status.success() || !bytes.ends_with(b"200") {
-        return Err(tr("Cover Art Archive indisponible.").into());
-    }
-    bytes.truncate(bytes.len() - 3);
-    Ok(Some(bytes))
 }
 
 pub(super) fn validate_contact(contact: &str) -> Result<()> {
@@ -233,7 +198,7 @@ fn matching_lyrics<'a>(track: &Track, data: &'a Value) -> Option<&'a str> {
         .find(|s| !s.is_empty())
 }
 
-fn lookup(track: &Track, contact: &str) -> Result<Option<String>> {
+fn lookup(track: &Track, contact: &str, job: &Job) -> Result<Option<String>> {
     let mut url = url::Url::parse("https://lrclib.net/api/get")?;
     url.query_pairs_mut()
         .append_pair("track_name", &track.title)
@@ -243,43 +208,19 @@ fn lookup(track: &Track, contact: &str) -> Result<Option<String>> {
         url.query_pairs_mut()
             .append_pair("album_name", &track.album);
     }
-    let req = crate::source::Request {
+    let req = Request {
         url: url.into(),
         header: Some(format!(
             "User-Agent: Rumby/{} ({contact})",
             env!("CARGO_PKG_VERSION")
         )),
     };
-    let mut cmd = req.command();
-    cmd.args([
-        "--max-time",
-        "15",
-        "--max-filesize",
-        "1048576",
-        "--write-out",
-        "%{http_code}",
-    ]);
-    let mut child = req.start(cmd)?;
-    let mut bytes = vec![];
-    child
-        .0
-        .stdout
-        .take()
-        .unwrap()
-        .take(1048580)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() >= 1048580 {
-        return Err("LRCLIB: 1 MiB".into());
-    }
-    let status = child.0.wait()?;
-    let (body, code) = bytes.split_at(bytes.len().saturating_sub(3));
-    if code == b"404" {
-        return Ok(None);
-    }
-    if !status.success() || code != b"200" {
-        return Err(format!("LRCLIB · HTTP {}", String::from_utf8_lossy(code)).into());
-    }
-    Ok(matching_lyrics(track, &serde_json::from_slice(body)?).map(str::to_owned))
+    let body = match req.lookup(1024 * 1024, &|| job.check()) {
+        Ok(bytes) => bytes,
+        Err(error) if not_found(error.as_ref()) => return Ok(None),
+        Err(error) => return Err(format!("LRCLIB · {error}").into()),
+    };
+    Ok(matching_lyrics(track, &serde_json::from_slice(&body)?).map(str::to_owned))
 }
 
 pub(super) fn lyrics(db: &Connection, key: &str, job: &Job, contact: &str) -> Result<()> {
@@ -315,8 +256,9 @@ pub(super) fn lyrics(db: &Connection, key: &str, job: &Job, contact: &str) -> Re
                 job.check()?;
                 std::thread::sleep(Duration::from_millis(50));
             }
+            let lyrics = lookup(t, contact, job)?;
             last = Some(Instant::now());
-            if let Some(text) = lookup(t, contact)? {
+            if let Some(text) = lyrics {
                 job.check()?;
                 p.changed += db.execute(
                     "UPDATE local_lyrics SET online=?1 WHERE source=?2 AND id=?3
@@ -349,6 +291,7 @@ pub(super) fn enrich(
     };
     let mut art = HashMap::new();
     let mut failures = 0;
+    let mut cover_failures = 0;
     for mut r in rows {
         job.check()?;
         p.detail = r.track.title.clone();
@@ -379,18 +322,22 @@ pub(super) fn enrich(
         }
         job.check()?;
         if r.art.is_none() && mbid(&r.release) {
-            if !art.contains_key(&r.release) {
-                let id = match download(&r.release) {
-                    Ok(Some(data)) => save_art(cache, &data).ok(),
-                    Ok(None) => None,
+            if cover_failures < 3 && !art.contains_key(&r.release) {
+                let id = match download(&r.release, job) {
+                    Ok(data) => {
+                        cover_failures = 0;
+                        data.and_then(|data| save_art(cache, &data).ok())
+                    }
                     Err(_) => {
+                        job.check()?;
                         p.errors += 1;
+                        cover_failures += 1;
                         None
                     }
                 };
                 art.insert(r.release.clone(), id);
             }
-            r.art = art[&r.release].clone();
+            r.art = art.get(&r.release).cloned().flatten();
             changed |= r.art.is_some();
         }
         if changed {

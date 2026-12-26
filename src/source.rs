@@ -1,17 +1,22 @@
 use std::env;
-#[cfg(feature = "desktop")]
-use std::io::Read;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+#[cfg(feature = "desktop")]
+mod http;
+#[cfg(feature = "desktop")]
+pub(crate) use http::{READ_BUDGET, not_found, transient_error};
+
 use crate::{Process, Result};
 
-#[cfg(feature = "desktop")]
-const CONNECT_TIMEOUT: &str = "5";
-const READ_CONNECT_TIMEOUT: &str = "15";
-#[cfg(feature = "desktop")]
-const API_READ_TIMEOUT: &str = "90";
+const CONNECT_TIMEOUT: &str = "30";
+pub(crate) const STREAM_IDLE_SECONDS: u64 = 120;
+
+pub(crate) fn transient_curl_error(code: Option<i32>) -> bool {
+    // Proxy/DNS/connect, HTTP/2, partial body, timeout, empty reply, send/receive.
+    matches!(code, Some(5 | 6 | 7 | 16 | 18 | 28 | 52 | 55 | 56 | 92))
+}
 
 #[cfg(feature = "desktop")]
 #[derive(Debug)]
@@ -126,134 +131,29 @@ impl Emby {
         body: Option<&serde_json::Value>,
         max_bytes: u64,
     ) -> Result<Vec<u8>> {
-        let mut response = Process::start(&mut self.api_command(method, uri))?;
-        {
-            let mut input = response.0.stdin.take().unwrap();
-            // Curl config quoting keeps both authentication and request data off the command line.
-            writeln!(
-                input,
-                "header = {}",
-                serde_json::to_string(&format!("X-Emby-Token: {}", self.token))?
-            )?;
-            if let Some(body) = body {
-                writeln!(input, "header = \"Content-Type: application/json\"")?;
-                writeln!(
-                    input,
-                    "data-binary = {}",
-                    serde_json::to_string(&body.to_string())?
-                )?;
-            } else if method == "POST" {
-                writeln!(input, "data = \"\"")?;
-            }
-        }
-        let mut data = Vec::new();
-        response
-            .0
-            .stdout
-            .take()
-            .unwrap()
-            .take(max_bytes + 5)
-            .read_to_end(&mut data)?;
-        if data.len() as u64 > max_bytes + 4 {
-            return Err("Réponse Emby trop volumineuse.".into());
-        }
-
-        let status = response.0.wait()?;
-        let code = data
-            .len()
-            .checked_sub(4)
-            .filter(|&start| data[start] == b'\n')
-            .and_then(|start| {
-                let code = std::str::from_utf8(&data[start + 1..])
-                    .ok()?
-                    .parse::<u16>()
-                    .ok()?;
-                data.truncate(start);
-                Some(code)
-            });
-        if let Some(code @ 300..=599) = code {
-            return Err(EmbyHttpError(code).into());
-        }
-        if status.code() == Some(28) {
-            return Err("Délai d’attente Emby dépassé. Le serveur peut être occupé par une mise à jour de la bibliothèque.".into());
-        }
-        if !status.success() || !matches!(code, Some(200..=299)) {
-            let detail = match status.code() {
-                Some(5 | 6) => "nom du serveur introuvable",
-                Some(7) => "impossible de joindre le serveur à cette adresse",
-                Some(35 | 60) => "échec de la connexion HTTPS. Vérifie le certificat du serveur",
-                _ => "aucune réponse HTTP exploitable",
-            };
-            return Err(format!("Connexion Emby impossible · {detail} ({status}).").into());
-        }
-        Ok(data)
-    }
-
-    #[cfg(feature = "desktop")]
-    fn api_command(&self, method: &str, uri: &str) -> Command {
-        let (connect_timeout, total_timeout) = if method == "GET" {
-            (READ_CONNECT_TIMEOUT, API_READ_TIMEOUT)
-        } else {
-            (CONNECT_TIMEOUT, "12")
+        let request = Request {
+            url: format!("{}{uri}", self.base),
+            header: Some(format!("X-Emby-Token: {}", self.token)),
         };
-        let mut command = self.curl(uri, connect_timeout);
-        command.args([
-            "--request",
-            method,
-            "--max-time",
-            total_timeout,
-            "--write-out",
-            "\n%{http_code}",
-            "--config",
-            "-",
-        ]);
-        command
-    }
-
-    #[cfg(feature = "desktop")]
-    fn curl(&self, uri: &str, connect_timeout: &str) -> Command {
-        let url = format!("{}{uri}", self.base);
-        let mut curl = crate::platform::command("curl");
-        curl.env_remove("EMBY_TOKEN")
-            .args([
-                "--disable",
-                "--silent",
-                "--fail",
-                "--globoff",
-                "--proto",
-                "=http,https",
-                "--location",
-                "--max-redirs",
-                "0",
-                "--connect-timeout",
-                connect_timeout,
-                "--url",
-                &url,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        curl
-    }
-}
-
-#[cfg(all(test, feature = "desktop"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emby_reads_allow_a_slow_first_response() {
-        let emby = Emby::new("https://emby.example".into(), "fixture".into()).unwrap();
-        let read = emby.api_command("GET", "/Items");
-        let args = read
-            .get_args()
-            .map(|arg| arg.to_str().unwrap())
-            .collect::<Vec<_>>();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--connect-timeout", "15"])
-        );
-        assert!(args.windows(2).any(|pair| pair == ["--max-time", "90"]));
-        assert!(!args.contains(&"--speed-time"));
+        // Keep request data on curl's stdin along with the authentication header.
+        let config = if let Some(body) = body {
+            format!(
+                "header = \"Content-Type: application/json\"\ndata-binary = {}\n",
+                serde_json::to_string(&body.to_string())?
+            )
+        } else if method == "POST" {
+            "data = \"\"\n".into()
+        } else {
+            String::new()
+        };
+        request
+            .server_bytes(method, &config, max_bytes)
+            .map_err(|error| {
+                if let Some(status) = http::error_status(error.as_ref()) {
+                    return EmbyHttpError(status).into();
+                }
+                error
+            })
     }
 }
 
@@ -276,11 +176,11 @@ impl Request {
                 "--proto",
                 "=http,https",
                 "--connect-timeout",
-                READ_CONNECT_TIMEOUT,
+                CONNECT_TIMEOUT,
                 "--speed-limit",
                 "1",
                 "--speed-time",
-                "45",
+                &STREAM_IDLE_SECONDS.to_string(),
                 "--config",
                 "-",
             ])
@@ -289,7 +189,11 @@ impl Request {
         curl
     }
 
-    pub fn start(&self, mut command: Command) -> io::Result<Process> {
+    pub fn start(&self, command: Command) -> io::Result<Process> {
+        self.start_with_config(command, "")
+    }
+
+    fn start_with_config(&self, mut command: Command, config: &str) -> io::Result<Process> {
         let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         if self.url.chars().any(char::is_control)
             || self
@@ -305,43 +209,7 @@ impl Request {
         if let Some(header) = &self.header {
             writeln!(stdin, "header = \"{}\"", quote(header))?;
         }
+        stdin.write_all(config.as_bytes())?;
         Ok(child)
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn json(&self) -> Result<serde_json::Value> {
-        let mut command = self.command();
-        command.args([
-            "--max-time",
-            "90",
-            "--header",
-            "Accept: application/json",
-            "--write-out",
-            "\n%{http_code}",
-        ]);
-        let mut child = self.start(command)?;
-        let mut bytes = Vec::new();
-        const LIMIT: u64 = 32 * 1024 * 1024;
-        child
-            .0
-            .stdout
-            .take()
-            .unwrap()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > LIMIT {
-            return Err("Réponse trop volumineuse.".into());
-        }
-        let status = child.0.wait()?;
-        let (body, code) = bytes.split_at(bytes.len().saturating_sub(3));
-        if !status.success() || !code.starts_with(b"2") {
-            return Err(format!(
-                "Connexion impossible (HTTP {}, {status}).",
-                String::from_utf8_lossy(code)
-            )
-            .into());
-        }
-        serde_json::from_slice(body)
-            .map_err(|_| "Réponse JSON invalide. Vérifier l’adresse du serveur.".into())
     }
 }

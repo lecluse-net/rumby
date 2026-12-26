@@ -4,13 +4,16 @@ pub(super) mod local;
 mod providers;
 mod view;
 
-use super::{Cache, Desktop, Item, Message, Preferences, Track, TrackSource, preferences};
+use super::{
+    Cache, Desktop, Item, Message, Preferences, SyncFailure, Track, TrackSource, preferences,
+};
 use crate::{Result, source::Request};
 use eframe::egui::Context;
 pub(crate) use providers::Config;
 use providers::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Instant;
 
 fn remote_config(source: &str) -> Result<Config> {
     let mut config = Preferences::load()?
@@ -281,6 +284,7 @@ struct Collection {
     rows: Vec<Entry>,
     loading: bool,
     error: Option<String>,
+    retry_at: Option<Instant>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
@@ -347,6 +351,7 @@ impl Sources {
             let key = config.key();
             let collection = self.collections.entry(key).or_default();
             collection.name = config.name.clone();
+            collection.retry_at = None;
             let account = config.server().map(|s| s.account_key());
             if account.is_some() && account.as_deref() == primary {
                 collection.loading = false;
@@ -375,7 +380,25 @@ impl Sources {
         if primary_busy || self.loading() {
             return None;
         }
-        self.pending.pop_front()
+        if let Some(config) = self.pending.pop_front() {
+            return Some(config);
+        }
+        // Let the rest of the scheduled sources finish before retrying a failed one.
+        let now = Instant::now();
+        let (key, collection) = self
+            .collections
+            .iter_mut()
+            .filter(|(_, c)| c.retry_at.is_some_and(|at| at <= now))
+            .min_by_key(|(_, c)| c.retry_at)?;
+        collection.retry_at = None;
+        self.configs
+            .iter()
+            .find(|c| c.indexed() && c.key() == *key)
+            .cloned()
+    }
+
+    pub fn next_retry(&self) -> Option<Instant> {
+        self.collections.values().filter_map(|c| c.retry_at).min()
     }
 
     pub fn loading(&self) -> bool {
@@ -517,6 +540,20 @@ impl Sources {
         }
     }
 
+    pub fn received_remote(
+        &mut self,
+        generation: u64,
+        key: String,
+        result: std::result::Result<Vec<Entry>, SyncFailure>,
+    ) {
+        if generation == self.generation
+            && let Some(collection) = self.collections.get_mut(&key)
+        {
+            collection.retry_at = result.as_ref().err().and_then(|failure| failure.retry_at);
+            self.received(generation, key, result.map_err(|failure| failure.message));
+        }
+    }
+
     fn update_mix(&mut self, change: impl FnOnce(&mut Mixes)) -> Result<()> {
         if self.mix_error.is_some() {
             return Err(tr("Playlists indisponibles.").into());
@@ -633,6 +670,7 @@ impl Desktop {
                 .as_ref()
                 .and_then(|id| self.emby_folders.get(id).cloned());
             let collection = self.sources.collections.get_mut(&key).unwrap();
+            let load_cache = collection.rows.is_empty();
             collection.loading = true;
             collection.error = None;
             collection.cancel = Default::default();
@@ -671,6 +709,14 @@ impl Desktop {
                         ));
                         return Ok(emby_rows(&key, &catalog.tracks));
                     }
+                    if load_cache
+                        && let Some(cache) = &cache
+                        && let Ok(rows) = local::cached(cache, &key)
+                        && !rows.is_empty()
+                    {
+                        let _ = send.send(Message::SourceCached(version, key.clone(), rows));
+                        repaint.request_repaint();
+                    }
                     config.catalog()
                 };
                 let result = load().map(|mut rows| {
@@ -685,7 +731,7 @@ impl Desktop {
                     }
                     rows
                 });
-                Message::Source(version, key, result.map_err(|e| e.to_string()))
+                Message::Source(version, key, result.map_err(SyncFailure::new))
             });
         }
     }
@@ -828,6 +874,56 @@ mod tests {
     }
 
     #[test]
+    fn retries_only_the_failed_server_after_other_sources_and_keeps_cached_rows() {
+        let mut sources = Sources::default();
+        let config = Config {
+            name: "Library".into(),
+            address: "https://music.test".into(),
+            ..Default::default()
+        };
+        let key = config.key();
+        let folder = Config {
+            kind: Kind::Folder,
+            address: "/music".into(),
+            ..Default::default()
+        };
+        sources.configs = vec![config, folder];
+        sources.schedule(sources.configs.clone(), None, false);
+        assert_eq!(sources.next_source(false).unwrap().key(), key);
+        sources.collections.get_mut(&key).unwrap().loading = true;
+        sources.cached(
+            0,
+            &key,
+            vec![Entry::new(Track::local("cached".into()), "mp3", 0, 0, 0)],
+        );
+        let failure = SyncFailure::new(crate::source::EmbyHttpError(503).into());
+        assert!(failure.retry_at.unwrap() > Instant::now());
+        sources.received_remote(0, key.clone(), Err(failure));
+        assert_eq!(sources.collections[&key].rows.len(), 1);
+        assert!(sources.next_retry().is_some());
+        sources.collections.get_mut(&key).unwrap().retry_at = Some(Instant::now());
+        assert_eq!(sources.next_source(false).unwrap().kind, Kind::Folder);
+        assert!(sources.next_source(true).is_none());
+        assert_eq!(sources.next_source(false).unwrap().key(), key);
+        assert!(sources.next_retry().is_none());
+        assert!(sources.next_source(false).is_none());
+        for status in [401, 403, 404] {
+            let failure = SyncFailure::new(crate::source::EmbyHttpError(status).into());
+            sources.received_remote(0, key.clone(), Err(failure));
+            assert!(sources.next_retry().is_none());
+        }
+        sources.received_remote(
+            1,
+            key,
+            Err(SyncFailure::new(crate::source::EmbyHttpError(502).into())),
+        );
+        assert!(
+            sources.next_retry().is_none(),
+            "stale result scheduled a retry"
+        );
+    }
+
+    #[test]
     fn disabled_sources_keep_their_key_and_settings_but_cannot_play() {
         let mut state = Sources::default();
         let mut config:Config=serde_json::from_str(r#"{"kind":"Emby","name":"Maison","address":"https://music.test","token":"test","user":""}"#).unwrap();
@@ -939,6 +1035,10 @@ mod tests {
     }
 
     fn fixture(kind: Kind, replies: Vec<(&str, &str, &str)>) -> Vec<Entry> {
+        fixture_result(kind, replies).unwrap()
+    }
+
+    fn fixture_result(kind: Kind, replies: Vec<(&str, &str, &str)>) -> Result<Vec<Entry>> {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let config = Config {
@@ -970,11 +1070,16 @@ mod tests {
                     }
                     assert!(headers.contains(path),"{headers}");
                     assert!(headers.contains(auth),"{headers}");
+                    if body.is_empty() {
+                        // Simulate a connection drop before the first response byte.
+                        continue;
+                    }
                     write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
                 }
             });
-            let rows = config.catalog().unwrap();
+            let rows = config.catalog();
             worker.join().unwrap();
+            let rows = rows?;
             for entry in &rows {
                 let TrackSource::Remote(key, id) = &entry.track.source else {
                     panic!()
@@ -989,12 +1094,28 @@ mod tests {
                         .contains("test-token")
                 );
             }
-            rows
+            Ok(rows)
         })
     }
 
     #[test]
-    fn catalogs_use_provider_authentication_and_pagination() {
+    fn an_interrupted_catalog_must_not_replace_the_cached_rows() {
+        let rows = fixture_result(
+            Kind::Jellyfin,
+            vec![
+                (
+                    "StartIndex=0",
+                    "test-token",
+                    r#"{"TotalRecordCount":2,"Items":[{"Id":"one","Name":"Titre"}]}"#,
+                ),
+                ("StartIndex=1", "test-token", r#"{"Items":[]}"#),
+            ],
+        );
+        assert!(rows.is_err());
+    }
+
+    #[test]
+    fn catalogs_keep_provider_authentication_and_pagination_across_disconnects() {
         let rows = fixture(
             Kind::Jellyfin,
             vec![
@@ -1003,6 +1124,7 @@ mod tests {
                     "Token=\"test-token\"",
                     r#"{"TotalRecordCount":2,"Items":[{"Id":"one","Name":"Titre","Artists":["A"],"RunTimeTicks":25000000}]}"#,
                 ),
+                ("StartIndex=1", "Authorization: MediaBrowser", ""),
                 (
                     "StartIndex=1",
                     "Authorization: MediaBrowser",
@@ -1014,11 +1136,14 @@ mod tests {
         assert_eq!(rows[0].track.duration, 2.5);
         let rows = fixture(
             Kind::Emby,
-            vec![(
-                "/Items?",
-                "X-Emby-Token: test-token",
-                r#"{"Items":[{"Id":"one","Name":"Titre"}],"TotalRecordCount":1}"#,
-            )],
+            vec![
+                ("/Items?", "X-Emby-Token: test-token", ""),
+                (
+                    "/Items?",
+                    "X-Emby-Token: test-token",
+                    r#"{"Items":[{"Id":"one","Name":"Titre"}],"TotalRecordCount":1}"#,
+                ),
+            ],
         );
         assert_eq!(rows.len(), 1);
         let rows = fixture(
@@ -1032,6 +1157,11 @@ mod tests {
                 (
                     "/library/sections/2/all?type=10",
                     "X-Plex-Token: test-token",
+                    "",
+                ),
+                (
+                    "/library/sections/2/all?type=10",
+                    "X-Plex-Token: test-token",
                     r#"{"MediaContainer":{"totalSize":1,"Metadata":[{"grandparentTitle":"A","parentTitle":"B","title":"C","duration":12000,"Media":[{"audioCodec":"flac","Part":[{"key":"/library/parts/3/4/file.flac"}]}]}]}}"#,
                 ),
             ],
@@ -1041,6 +1171,7 @@ mod tests {
         let rows = fixture(
             Kind::OpenSubsonic,
             vec![
+                ("songOffset=0", "apiKey=test-token", ""),
                 (
                     "songOffset=0",
                     "apiKey=test-token",

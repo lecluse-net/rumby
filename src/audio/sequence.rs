@@ -33,6 +33,7 @@ impl Part {
             output.rate,
             source.channels,
             output.bits() / 8,
+            input.is_remote(),
         )?;
         Ok(Self {
             pcm,
@@ -195,7 +196,7 @@ mod preload {
 #[test]
 fn joins_short_pcm_blocks_without_padding_or_dropping_frames() {
     let part = |sample| Part {
-        pcm: BufferedPcm::new(io::Cursor::new(vec![sample; 206]), 100, 1, 2).unwrap(),
+        pcm: BufferedPcm::new(io::Cursor::new(vec![sample; 206]), 100, 1, 2, false).unwrap(),
         process: Process::start(&mut std::process::Command::new("true")).unwrap(),
         remaining: 1.03,
         _relay: None,

@@ -32,7 +32,11 @@ ReplayGain and the equalizer start disabled. Leave them off when checking sample
 
 ## Buffering and transitions
 
-For local files and Emby streams, Rumby starts playback after buffering half a second of decoded audio or reaching the end of a shorter track. It then prepares up to ten seconds ahead, with a 32 MiB queue limit. A prolonged interruption can exhaust the buffer. After a temporary Emby disconnect the player tries to resume at the next byte. Direct access to the original file and support for byte ranges help with seeking, especially for M4A files whose index is at the end.
+Local files start after half a second of decoded audio and buffer up to ten seconds ahead. In the development version, server tracks start after two seconds of decoded audio and buffer up to thirty seconds ahead. Shorter tracks start as soon as decoding finishes. The queue is capped at 32 MiB, so high sample rates and multichannel output can reduce the time available.
+
+On server tracks, Rumby waits for playback to begin before downloading the original for waveform and lyrics analysis. The initial wait can be longer on a slow link. A sustained transfer rate below the track’s bitrate will eventually exhaust the buffer.
+
+Rumby allows 30 seconds to connect and tolerates about two minutes without incoming audio data before trying to reconnect. If the buffer runs dry, Rumby rebuilds the initial reserve before resuming to reduce repeated dropouts. Resuming at the next byte requires a server that supports HTTP byte ranges. Direct access to the original file also helps with seeking, especially for M4A files whose index is at the end.
 
 ## Linux command line
 

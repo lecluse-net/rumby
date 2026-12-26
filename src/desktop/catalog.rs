@@ -738,7 +738,7 @@ impl Cache {
         let failed = AtomicUsize::new(0);
         progress(0, count);
         thread::scope(|scope| {
-            let workers: Vec<_> = (0..4.min(count))
+            let workers: Vec<_> = (0..2.min(count))
                 .map(|_| {
                     scope.spawn(|| -> std::result::Result<(), String> {
                         let db = self.open().map_err(|err| err.to_string())?;
@@ -748,10 +748,29 @@ impl Cache {
                             else {
                                 break;
                             };
-                            if let Some(bytes) =
-                                cover_bytes(server, key, fallback.as_ref(), *missing_primary)
-                            {
-                                store_cover(&db, key, &bytes).map_err(|err| err.to_string())?;
+                            match download_cover_bytes(
+                                server,
+                                key,
+                                fallback.as_ref(),
+                                *missing_primary,
+                            ) {
+                                Ok(bytes) => {
+                                    store_cover(&db, key, &bytes).map_err(|err| err.to_string())?
+                                }
+                                Err(error)
+                                    if crate::source::transient_error(error.as_ref())
+                                        || error
+                                            .downcast_ref::<EmbyHttpError>()
+                                            .is_some_and(|e| matches!(e.0, 401 | 403)) =>
+                                {
+                                    // The request exhausted its retries. Defer the batch instead of
+                                    // paying the same network timeout for every missing image.
+                                    next.store(count, Ordering::Relaxed);
+                                    break;
+                                }
+                                Err(_) => {
+                                    failed.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                             let completed = done.fetch_add(1, Ordering::Relaxed) + 1;
                             if completed.is_multiple_of(50) || completed == count {
@@ -769,7 +788,10 @@ impl Cache {
             }
             Ok::<(), Box<dyn std::error::Error>>(())
         })?;
-        let failed = failed.load(Ordering::Relaxed);
+        if stopped.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let failed = failed.load(Ordering::Relaxed) + (count - done.load(Ordering::Relaxed));
         if failed > 0 {
             return Err(msg!(
                 "{failed} pochettes seront réessayées à la prochaine synchronisation.",
@@ -797,6 +819,15 @@ pub fn cover_bytes(
     fallback: Option<&CoverKey>,
     missing_primary: bool,
 ) -> Option<Vec<u8>> {
+    download_cover_bytes(server, key, fallback, missing_primary).ok()
+}
+
+fn download_cover_bytes(
+    server: &Server,
+    key: &CoverKey,
+    fallback: Option<&CoverKey>,
+    missing_primary: bool,
+) -> Result<Vec<u8>> {
     let primary = if missing_primary {
         Vec::new()
     } else {
@@ -808,22 +839,23 @@ pub fn cover_bytes(
         return fetch_image(server, fallback)
             .map(|bytes| if bytes.is_empty() { vec![0] } else { bytes });
     }
-    Some(primary)
+    Ok(primary)
 }
 
-fn fetch_image(server: &Server, key: &CoverKey) -> Option<Vec<u8>> {
+fn fetch_image(server: &Server, key: &CoverKey) -> Result<Vec<u8>> {
     match server.download_cover(key) {
         Ok(bytes) if bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
-            Some(bytes)
+            Ok(bytes)
         }
         Err(err)
             if err
                 .downcast_ref::<EmbyHttpError>()
                 .is_some_and(|err| err.0 == 404) =>
         {
-            Some(Vec::new())
+            Ok(Vec::new())
         }
-        _ => None,
+        Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::InvalidData).into()),
+        Err(error) => Err(error),
     }
 }
 

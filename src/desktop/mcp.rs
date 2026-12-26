@@ -38,7 +38,8 @@ const MODERN_VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 const INSTRUCTIONS: &str = "Catalogue Emby et commandes de lecture de l’instance Rumby ouverte. Utilisez library_search pour obtenir les identifiants des titres.";
 const MAX_REQUEST: usize = 256 * 1024;
-const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
+// A tool may need a remote lookup before it can return a result.
+const TOOL_TIMEOUT: Duration = crate::source::READ_BUDGET.saturating_add(Duration::from_secs(30));
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

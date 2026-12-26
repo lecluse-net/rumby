@@ -100,28 +100,25 @@ impl Drop for Partial {
         let _ = fs::remove_file(&self.0);
     }
 }
-fn model(root: &Path) -> Result<Vec<u8>> {
+fn model(root: &Path, job: &Weak<AtomicUsize>) -> Result<Vec<u8>> {
     let path = root.join("Inst_HQ_3.onnx");
     let bytes = if path.exists() {
         fs::read(&path)?
     } else {
-        let output = platform::command("curl")
-            .env_remove("EMBY_TOKEN")
-            .args([
-                "--proto",
-                "=https",
-                "-fsSL",
-                "--max-time",
-                "300",
-                "--max-filesize",
-                "75000000",
-                URL,
-            ])
-            .output()?;
-        if !output.status.success() {
-            return Err(tr("Téléchargement du modèle UVR impossible.").into());
-        }
-        output.stdout
+        let check = || -> Result<()> {
+            if job.strong_count() == 0 {
+                return Err(tr("Annulé").into());
+            }
+            Ok(())
+        };
+        let download = crate::source::Request::download_https(
+            URL,
+            75_000_000,
+            std::time::Duration::from_secs(3600),
+            &check,
+        );
+        check()?;
+        download.map_err(|_| tr("Téléchargement du modèle UVR impossible."))?
     };
     if format!("{:x}", Sha256::digest(&bytes)) != HASH {
         return Err(msg!("Modèle invalide, supprimer {}", [], path.display()).into());
@@ -162,7 +159,7 @@ fn prepare(
     if path.is_file() {
         return Ok(path);
     }
-    let bytes = model(&root)?;
+    let bytes = model(&root, job)?;
     if job.strong_count() == 0 {
         return Err(tr("Annulé").into());
     }

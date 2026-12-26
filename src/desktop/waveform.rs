@@ -15,21 +15,40 @@ const PEAK_KEY: &str = "lavfi.astats.Overall.Peak_level";
 #[derive(Default)]
 pub(super) struct TrackAnalysis {
     source: Option<TrackSource>,
+    deferred: bool,
     pending: Option<Pending>,
     peaks: Vec<f32>,
     lyrics: Option<Vec<Lyric>>,
 }
 
 impl TrackAnalysis {
-    pub fn load(&mut self, source: &TrackSource, server: Option<&Server>, ctx: &Context) {
+    pub fn select(&mut self, source: &TrackSource, ctx: &Context) {
         if self.source.as_ref() == Some(source)
-            && (self.pending.is_some() || !self.peaks.is_empty())
+            && (self.deferred || self.pending.is_some() || !self.peaks.is_empty())
         {
             return;
         }
         *self = Self::default();
-        let source = source.clone();
         self.source = Some(source.clone());
+        // The waveform pass reads the whole original. Give the player the link
+        // to itself for probing and filling its initial PCM buffer.
+        if matches!(source, TrackSource::File(_)) {
+            self.load(source.clone(), None, ctx);
+        } else {
+            self.deferred = true;
+        }
+    }
+
+    pub fn playback_started(&mut self, server: Option<&Server>, ctx: &Context) {
+        if self.deferred
+            && let Some(source) = self.source.clone()
+        {
+            self.deferred = false;
+            self.load(source, server, ctx);
+        }
+    }
+
+    fn load(&mut self, source: TrackSource, server: Option<&Server>, ctx: &Context) {
         let emby = server.map(|server| server.emby.clone());
         let ctx = ctx.clone();
         let (send, result) = mpsc::channel();
@@ -264,7 +283,7 @@ mod tests {
         assert_eq!(analysis.lyrics.as_ref().unwrap()[0].text, "First");
         assert!(analysis.peaks().is_empty());
 
-        analysis.load(&TrackSource::File("".into()), None, &Context::default());
+        analysis.select(&TrackSource::File("".into()), &Context::default());
         assert!(analysis.lyrics.is_none());
         assert!(send.send(Update::Lyrics(Vec::new())).is_err());
         analysis.set_local_lyrics(vec![Lyric {
@@ -330,7 +349,9 @@ mod tests {
             let mut analysis = TrackAnalysis::default();
             let source = TrackSource::Emby("song".into());
             let ctx = Context::default();
-            analysis.load(&source, Some(&server), &ctx);
+            analysis.select(&source, &ctx);
+            assert!(analysis.pending.is_none());
+            analysis.playback_started(Some(&server), &ctx);
             let deadline = Instant::now() + Duration::from_secs(8);
             let wait = || {
                 assert!(Instant::now() < deadline, "analysis timed out");
@@ -395,7 +416,8 @@ mod tests {
                 analysis.poll();
             }
             assert!(!analysis.peaks().is_empty());
-            analysis.load(&source, Some(&server), &ctx);
+            analysis.select(&source, &ctx);
+            analysis.playback_started(Some(&server), &ctx);
             assert_eq!(analysis.lyrics.as_ref().unwrap()[0].time, Some(0.25));
             assert_eq!(
                 listener.accept().unwrap_err().kind(),

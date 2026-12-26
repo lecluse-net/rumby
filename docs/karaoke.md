@@ -53,6 +53,8 @@ Genre matching works offline. A soundtrack tag can select Cinema even for an art
 
 Click **Instrumental** in the Lyrics panel. On first use, Rumby downloads the [UVR-MDX-NET-Inst_HQ_3 model](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx) with curl and checks its SHA-256 digest. The CPU performs vocal separation locally.
 
+In the development version, the initial model download can take up to an hour, including up to three retries after temporary errors. You can cancel during the download. Rumby verifies the file before saving it in the cache.
+
 Playback continues during preparation. Rumby switches to the generated 44.1 kHz stereo FLAC at the current position. To hear the result from the beginning, pause at the start before processing. Changing tracks cancels preparation and restores the original mode.
 
 The Debian and Windows 1.0.3 packages include ONNX Runtime. For other builds, install ONNX Runtime 1.22 or later. Set `ORT_DYLIB_PATH` to the absolute shared library path if loading fails. On Windows, check that the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.

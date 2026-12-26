@@ -149,7 +149,6 @@ impl Config {
     }
 
     pub(super) fn cover_bytes(&self, id: &str) -> Option<Vec<u8>> {
-        use std::io::Read;
         let path = match self.kind {
             Kind::Jellyfin | Kind::Emby if valid_item_id(id) => {
                 format!("/Items/{id}/Images/Primary?MaxWidth=1200&MaxHeight=1200&Format=Jpg")
@@ -171,20 +170,7 @@ impl Config {
             }
             _ => return None,
         };
-        let request = self.request(&path).ok()?;
-        let mut cmd = request.command();
-        cmd.args(["--max-time", "10"]);
-        let mut child = request.start(cmd).ok()?;
-        let mut bytes = vec![];
-        const LIMIT: u64 = 8 * 1024 * 1024;
-        child
-            .0
-            .stdout
-            .take()?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() <= LIMIT as usize && child.0.wait().ok()?.success()).then_some(bytes)
+        self.request(&path).ok()?.cover().ok()
     }
 
     pub(super) fn stream(&self, id: &str) -> Result<Request> {
@@ -241,6 +227,7 @@ impl Config {
 
     fn pages(&self, key: &str, section: &str, rows: &mut Vec<Entry>) -> Result<()> {
         let mut offset = 0;
+        let mut expected = None;
         let mut first_ids = std::collections::HashSet::new();
         loop {
             let path = match self.kind {
@@ -277,11 +264,19 @@ impl Config {
                 }
                 _ => (&data["Items"], data["TotalRecordCount"].as_u64()),
             };
-            if items.is_null() && matches!(self.kind, Kind::Plex | Kind::OpenSubsonic) {
-                break;
-            }
-            let items = items.as_array().ok_or(tr("Catalogue invalide."))?;
+            expected = expected.or(total);
+            let items = match items.as_array() {
+                Some(items) => items.as_slice(),
+                None if items.is_null() && matches!(self.kind, Kind::Plex | Kind::OpenSubsonic) => {
+                    &[]
+                }
+                None => return Err(tr("Catalogue invalide.").into()),
+            };
             if items.is_empty() {
+                // Never replace a complete cached catalog with a truncated import.
+                if expected.is_some_and(|count| offset < count) {
+                    return Err(tr("Catalogue invalide.").into());
+                }
                 break;
             }
             let start = rows.len();
@@ -294,7 +289,7 @@ impl Config {
                 return Err(tr("Le serveur renvoie plusieurs fois la même page.").into());
             }
             offset += items.len() as u64;
-            if total.is_some_and(|count| offset >= count) {
+            if expected.is_some_and(|count| offset >= count) {
                 break;
             }
         }

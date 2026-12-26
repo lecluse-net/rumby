@@ -66,7 +66,9 @@ The buttons run once regardless of which boxes are checked. To stop future autom
 
 Both online options require a contact email or HTTPS URL. Rumby saves it with the folder settings and includes it in requests to MusicBrainz or LRCLIB. The audio files stay on your machine. The results go into the SQLite index and leave the original tags untouched.
 
-Rumby makes the scanned library available before network lookups finish. If a lookup fails, inspect the folder’s status and retry the relevant action. For lyrics, a filename alone is insufficient. Supply a title, an artist, and a duration between 1 and 3,600 seconds. Matches require the same title and artist after normalization and a duration within two seconds.
+Rumby makes the scanned library available before network lookups finish. MusicBrainz, Cover Art Archive and LRCLIB requests retry temporary failures up to three times. You can cancel while waiting for a response. After three consecutive failed cover lookups, Rumby skips further cover downloads for the current pass and continues looking up tags. To try again, inspect the folder’s status and run the relevant action.
+
+For lyrics, a filename alone is insufficient. Supply a title, an artist, and a duration between 1 and 3,600 seconds. Matches require the same title and artist after normalization and a duration within two seconds.
 
 ## Music servers
 
@@ -90,6 +92,10 @@ Prefer HTTPS. Rumby stores credentials in the current account’s settings file 
 ## Synchronization
 
 At startup Rumby processes enabled sources one at a time, beginning with the selected Emby server when present. **Sync** in the main window and **Refresh catalogs** in settings start another pass. Hover over the progress indicator or **Needs attention** for details. A failed source does not prevent the next source from loading. The selected Emby catalog refreshes 15 minutes after its previous sync finishes. Cached entries can appear while a connection is being established.
+
+**Slow connections (development version).** For Emby, Jellyfin, Plex and Navidrome or OpenSubsonic, Rumby retries catalog and artwork requests up to three times on temporary network errors and selected HTTP errors. Each read has a five-minute budget including retries. If a catalog request still fails with a temporary error, Rumby schedules another sync for that source after one minute, once the other sources finish. Previously cached tracks remain visible. Authentication failures need attention.
+
+Rumby allows up to 90 seconds for a playlist change and sends it only once. Check the server before repeating an edit if the connection drops.
 
 To pause a source, clear its enable checkbox and save. Its tracks disappear from the library and queue. Rumby keeps its settings, index, and local playlist references so you can enable it again.
 
