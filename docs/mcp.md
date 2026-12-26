@@ -37,6 +37,6 @@ Regenerate the file after moving the executable. The client must run under the s
 | Play or queue | `player_play`, `player_enqueue`, `player_control` | Append tracks to preserve the existing queue, or play a new selection. |
 | Edit Emby playlists | `playlist_edit` | Create, append, move, or remove entries. Delete an entire playlist in the desktop app. |
 
-In the development version, Rumby allows up to five minutes and thirty seconds for a tool call so a slow server can respond. Your MCP client may set a shorter timeout.
+Rumby allows up to five minutes and thirty seconds for a tool call so a slow server can respond. Your MCP client may set a shorter timeout.
 
 For a playlist edit, use track IDs when adding tracks and playlist entry IDs when moving or removing them. If a request times out, inspect the playlist before retrying to avoid duplicate writes.

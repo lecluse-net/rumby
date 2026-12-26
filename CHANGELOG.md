@@ -1,8 +1,8 @@
 # Changelog
 
-Changes are grouped by Git tag. Dates are the dates of the tagged commits. The development section describes changes since the latest tag.
+Changes are grouped by Git tag. Dates are the dates of the tagged commits.
 
-## Unreleased
+## 1.1.0 — 2026-12-26
 
 ### Added
 
@@ -13,7 +13,7 @@ Changes are grouped by Git tag. Dates are the dates of the tagged commits. The d
 
 ### Changed
 
-- Closing the main window stops Rumby immediately without waiting for playback, searches or scans. Rumby now saves the queue and resume point during playback, separately from favorites and listening history.
+- Closing the main window stops Rumby immediately without waiting for playback, searches or scans. Rumby saves the queue and resume point in the background. Playback can resume a few seconds before the point where you closed the player.
 - Karaoke dancers render at physical display resolution up to 4K. Automatic animation quality starts at High and adjusts the refresh rate under sustained load. High, Balanced and Economy are also available as fixed settings.
 - Drone flights appear more often in karaoke. The festival arches and sun now appear only during selected lighting sequences. The Disco mirror ball has curved rows of rotating mirrors and moving reflections.
 - Local browsing becomes available before automatic online lookups finish. A failed lookup leaves the scanned collection available. Rumby stores downloaded lyrics in the local index and prefers lyrics supplied with the track.
@@ -22,6 +22,11 @@ Changes are grouped by Git tag. Dates are the dates of the tagged commits. The d
 - Catalog reads, cover downloads, online metadata and lyrics lookups, and the initial instrumental model download retry temporary failures. Playlist changes are sent only once.
 - Plex and OpenSubsonic imports retain genre, year, and artwork references when supplied. Server artwork is cached separately for each source.
 - The karaoke dance floor now rotates 50 individual characters through 17 places. Each has a distinct look and favourite steps. Dancers share ten new moves, take turns with the bigger gestures and sometimes trade places with a partner.
+
+### Fixed
+
+- Playback sessions now use separate files so saving a session can no longer overwrite favorites, recent plays or smart playlists. Rumby can still read sessions saved by earlier versions.
+- The player no longer stretches a 1,600-pixel crowd texture across a 4K karaoke screen.
 
 ## 1.0.3 — 2026-12-24
 

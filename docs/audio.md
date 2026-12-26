@@ -32,7 +32,7 @@ ReplayGain and the equalizer start disabled. Leave them off when checking sample
 
 ## Buffering and transitions
 
-Local files start after half a second of decoded audio and buffer up to ten seconds ahead. In the development version, server tracks start after two seconds of decoded audio and buffer up to thirty seconds ahead. Shorter tracks start as soon as decoding finishes. The queue is capped at 32 MiB, so high sample rates and multichannel output can reduce the time available.
+Local files start after half a second of decoded audio and buffer up to ten seconds ahead. Server tracks start after two seconds of decoded audio and buffer up to thirty seconds ahead. Shorter tracks start as soon as decoding finishes. The queue is capped at 32 MiB, so high sample rates and multichannel output can reduce the time available.
 
 On server tracks, Rumby waits for playback to begin before downloading the original for waveform and lyrics analysis. The initial wait can be longer on a slow link. A sustained transfer rate below the track’s bitrate will eventually exhaust the buffer.
 

@@ -2,31 +2,31 @@
 
 [Project home](../README.md) · [Audio](audio.md) · [Karaoke and lyrics](karaoke.md) · [MCP](mcp.md) · [Release history](../CHANGELOG.md)
 
-This guide covers the development version. Features marked **Unreleased** require a build from source. For a first listen, all you need is Rumby, a working audio output, and a folder of music.
+This guide covers Rumby 1.1.0. For a first listen, all you need is Rumby, a working audio output, and a folder of music.
 
 [Install](#installation) · [Add a folder](#local-folders) · [Choose automatic actions](#after-each-scan) · [Connect a server](#music-servers) · [Playlists](#playlists) · [Shortcuts](#keyboard-shortcuts) · [Troubleshooting](#troubleshooting)
 
 ## Installation
 
-The package names below match release 1.0.3. If you have the release files and their accompanying `SHA256SUMS`, you can check the files on Linux with `sha256sum -c SHA256SUMS` from the directory containing all three packages.
+The package names below match release 1.1.0. If you have the release files and their accompanying `SHA256SUMS`, you can check the files on Linux with `sha256sum -c SHA256SUMS` from the directory containing all three packages.
 
 ### Debian 13
 
 From the directory containing the amd64 package, run the following command. APT resolves the declared dependencies, including PipeWire, FFmpeg, curl, WirePlumber, and KDialog.
 
 ```sh
-sudo apt install ./rumby_1.0.3-1_amd64.deb
+sudo apt install ./rumby_1.1.0-1_amd64.deb
 ```
 
 Open Rumby from the applications menu in your desktop session.
 
 ### Windows 10 and 11
 
-Run `Rumby-1.0.3-windows-x64-setup.exe` and start Rumby from the Start menu. The installer is unsigned and installs for the current account. It includes FFmpeg and FFprobe. ASIO requires a separate 64-bit driver from the audio interface manufacturer.
+Run `Rumby-1.1.0-windows-x64-setup.exe` and start Rumby from the Start menu. The installer is unsigned and installs for the current account. It includes FFmpeg and FFprobe. ASIO requires a separate 64-bit driver from the audio interface manufacturer.
 
 ### macOS 12 and later
 
-Open `Rumby-1.0.3-macos-universal.dmg` and drag Rumby into Applications. Install FFmpeg and FFprobe before playback, for example with `brew install ffmpeg`. The app uses an ad hoc signature and has no Apple notarization. The universal build targets Intel and Apple Silicon. Window and playback behavior still need verification on Mac hardware. See the [Mac test checklist](../packaging/macos/README.md).
+Open `Rumby-1.1.0-macos-universal.dmg` and drag Rumby into Applications. Install FFmpeg and FFprobe before playback, for example with `brew install ffmpeg`. The app uses an ad hoc signature and has no Apple notarization. The universal build targets Intel and Apple Silicon. Window and playback behavior still need verification on Mac hardware. See the [Mac test checklist](../packaging/macos/README.md).
 
 ## Local folders
 
@@ -37,7 +37,7 @@ Open `Rumby-1.0.3-macos-universal.dmg` and drag Rumby into Applications. Install
 
 Rumby scans subfolders and indexes tags with FFprobe. It reads embedded artwork first. For external artwork it looks in the same directory for a JPEG or PNG with the track’s base name, then for `cover`, `folder`, `front`, `album`, or `artwork`. A filename acts as a display title when the title tag is absent.
 
-A small album directory might look like this. The adjacent lyrics files require the development version.
+A small album directory might look like this.
 
 ```text
 Music/
@@ -50,11 +50,11 @@ Music/
         └── 02 - North Window - Tide.txt
 ```
 
-Use **Scan folder** after editing files or adding lyrics. The index tracks file changes so the player can skip unchanged material. In the development version, the scan report counts tracks with covers, tracks without lyrics, and tracks missing at least one of title, artist, or album. A filename used as a fallback display title still counts as missing.
+Use **Scan folder** after editing files or adding lyrics. The index tracks file changes so the player can skip unchanged material. The scan report counts tracks with covers, tracks without lyrics, and tracks missing at least one of title, artist, or album. A filename used as a fallback display title still counts as missing.
 
 ## After each scan
 
-**Unreleased.** Select the folder in **Settings → Music sources**. Under **After each scan**, enable any combination of the following options and save. Each folder starts with all three options off. Rumby remembers the choices and runs the selected actions in the order shown after startup scans, manual scans, and catalog refreshes.
+Select the folder in **Settings → Music sources**. Under **After each scan**, enable any combination of the following options and save. Each folder starts with all three options off. Rumby remembers the choices and runs the selected actions in the order shown after startup scans, manual scans, and catalog refreshes.
 
 | Setting | What Rumby does | Run once |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Choose **Settings → Music sources → + Add source**, select the server type, 
 
 Prefer HTTPS. Rumby stores credentials in the current account’s settings file without encryption. OpenSubsonic credentials can appear in request URLs and server logs. Use a dedicated API key where available.
 
-**Unreleased.** The server provides metadata and artwork. Folder enrichment settings never apply to server tracks. When the stream includes supported [lyrics tags](karaoke.md#lyrics), Rumby displays them automatically in the Lyrics panel and in karaoke.
+The server provides metadata and artwork. Folder enrichment settings never apply to server tracks. When the stream includes supported [lyrics tags](karaoke.md#lyrics), Rumby displays them automatically in the Lyrics panel and in karaoke.
 
 **Emby folder selection.** Select the server and click **Choose folders** if needed. Under **Folders to sync**, clear **Sync entire Emby library**, select the folders to include, and save. Each selection includes its descendants. The scope also applies to the Emby catalog visible to MCP.
 
@@ -93,7 +93,7 @@ Prefer HTTPS. Rumby stores credentials in the current account’s settings file 
 
 At startup Rumby processes enabled sources one at a time, beginning with the selected Emby server when present. **Sync** in the main window and **Refresh catalogs** in settings start another pass. Hover over the progress indicator or **Needs attention** for details. A failed source does not prevent the next source from loading. The selected Emby catalog refreshes 15 minutes after its previous sync finishes. Cached entries can appear while a connection is being established.
 
-**Slow connections (development version).** For Emby, Jellyfin, Plex and Navidrome or OpenSubsonic, Rumby retries catalog and artwork requests up to three times on temporary network errors and selected HTTP errors. Each read has a five-minute budget including retries. If a catalog request still fails with a temporary error, Rumby schedules another sync for that source after one minute, once the other sources finish. Previously cached tracks remain visible. Authentication failures need attention.
+**Slow connections.** For Emby, Jellyfin, Plex and Navidrome or OpenSubsonic, Rumby retries catalog and artwork requests up to three times on temporary network errors and selected HTTP errors. Each read has a five-minute budget including retries. If a catalog request still fails with a temporary error, Rumby schedules another sync for that source after one minute, once the other sources finish. Previously cached tracks remain visible. Authentication failures need attention.
 
 Rumby allows up to 90 seconds for a playlist change and sends it only once. Check the server before repeating an edit if the connection drops.
 

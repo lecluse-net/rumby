@@ -10,8 +10,8 @@ Play a track and open the **Lyrics** panel. Drag the divider under the cover to 
 | --- | --- |
 | MP3 | ID3 plain text, synchronized lyrics, and recognized extended text fields |
 | FLAC, Ogg Vorbis, Opus | Embedded comments such as `LYRICS`, `SYNCEDLYRICS`, and `UNSYNCEDLYRICS` |
-| M4A, M4B, MP4, ALAC | **Unreleased.** The `lyrics` field exposed by FFprobe |
-| Local file with adjacent text | **Unreleased.** A matching `.lrc` or `.txt` file in the same folder |
+| M4A, M4B, MP4, ALAC | The `lyrics` field exposed by FFprobe |
+| Local file with adjacent text | A matching `.lrc` or `.txt` file in the same folder |
 | Media server | Lyrics appear automatically in the Lyrics panel and in karaoke when the stream carries ID3, FLAC, or Ogg lyrics tags. |
 
 For a track named `07 - Tide.flac`, save `07 - Tide.lrc` or `07 - Tide.txt` beside it. Use UTF-8 and keep each file at or below 1 MiB. A timed LRC line starts with a timestamp such as `[00:12.50]`, followed by the words to display at 12.5 seconds.
@@ -67,10 +67,10 @@ The lower refresh rates can make movement look less smooth. Use **High** to prev
 
 Click **Instrumental** in the Lyrics panel. On first use, Rumby downloads the [UVR-MDX-NET-Inst_HQ_3 model](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx) with curl and checks its SHA-256 digest. The CPU performs vocal separation locally.
 
-In the development version, the initial model download can take up to an hour, including up to three retries after temporary errors. You can cancel during the download. Rumby verifies the file before saving it in the cache.
+The initial model download can take up to an hour, including up to three retries after temporary errors. You can cancel during the download. Rumby verifies the file before saving it in the cache.
 
 Playback continues during preparation. Rumby switches to the generated 44.1 kHz stereo FLAC at the current position. To hear the result from the beginning, pause at the start before processing. Changing tracks cancels preparation and restores the original mode.
 
-The Debian and Windows 1.0.3 packages include ONNX Runtime. For other builds, install ONNX Runtime 1.22 or later. Set `ORT_DYLIB_PATH` to the absolute shared library path if loading fails. On Windows, check that the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
+The Debian and Windows 1.1.0 packages include ONNX Runtime. For other builds, install ONNX Runtime 1.22 or later. Set `ORT_DYLIB_PATH` to the absolute shared library path if loading fails. On Windows, check that the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
 
 Rumby reuses generated files and does not automatically limit their size. To reclaim space, close the player and remove generated FLAC files from the `instrumental` subdirectory of the [cache](README.md#settings-and-cache). The originals stay intact.
