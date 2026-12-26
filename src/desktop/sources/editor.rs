@@ -18,7 +18,6 @@ enum Selection {
 pub(super) struct Editor {
     selected: Selection,
     refresh: bool,
-    contact: String,
     picker: Option<std::thread::JoinHandle<std::result::Result<Option<String>, String>>>,
     error: Option<String>,
 }
@@ -271,10 +270,21 @@ fn folder_panel(
     ui: &mut Ui,
     collection: Option<&Collection>,
     changed: bool,
-    contact: &mut String,
+    automation: &mut local::Automation,
 ) -> Option<local::Mode> {
     let mut action = None;
     let busy = collection.is_some_and(|c| c.loading);
+
+    source_card(ui, tr("Après chaque scan"), |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.checkbox(&mut automation.filenames, tr("Compléter hors ligne"));
+            ui.checkbox(&mut automation.metadata, tr("Tags et pochettes en ligne"));
+            ui.checkbox(
+                &mut automation.lyrics,
+                tr("Rechercher les paroles manquantes"),
+            );
+        });
+    });
 
     source_card(ui, tr("Indexation locale"), |ui| {
         ui.label(tr(
@@ -306,6 +316,13 @@ fn folder_panel(
                         job.stop();
                     }
                 } else if !p.stage.is_empty() && c.error.is_none() {
+                    for warning in &p.warnings {
+                        ui.colored_label(palette(ui).warning, warning);
+                    }
+                    if let Some((tags, lyrics)) = p.missing {
+                        ui.label(msg!("Titre, artiste ou album manquant · {}", [], tags));
+                        ui.label(msg!("Sans paroles · {}", [], lyrics));
+                    }
                     ui.weak(msg!(
                         "{} · {} mises à jour · {} erreurs",
                         [],
@@ -328,21 +345,41 @@ fn folder_panel(
         }
     });
 
-    source_card(ui, tr("Tags et pochettes en ligne"), |ui| {
+    let enabled = !busy && collection.is_some_and(|c| !c.rows.is_empty());
+    source_card(ui, tr("Noms de fichiers"), |ui| {
+        ui.label(tr("Si le titre manque, utiliser le format « Artiste - Titre » sans modifier les fichiers."));
+        if ui
+            .add_enabled(enabled, Button::new(tr("Compléter hors ligne")))
+            .clicked()
+        {
+            action = Some(local::Mode::Filenames);
+        }
+    });
+    source_card(ui, tr("Recherche en ligne"), |ui| {
         ui.label(tr("MusicBrainz reçoit les titres, artistes et albums. Cover Art Archive fournit les pochettes. Les fichiers restent intacts."));
         field(
             ui,
-            tr("Contact requis par MusicBrainz"),
-            contact,
+            tr("Contact pour MusicBrainz et LRCLIB"),
+            &mut automation.contact,
             tr("E-mail ou URL du projet"),
             false,
         );
-        let enabled = !changed && !busy && collection.is_some_and(|c| !c.rows.is_empty());
+
         if ui
             .add_enabled(enabled, Button::new(tr("Compléter les données manquantes")))
             .clicked()
         {
-            action = Some(local::Mode::Online(contact.trim().to_owned()));
+            action = Some(local::Mode::Online(automation.contact.trim().to_owned()));
+        }
+        ui.label(tr("LRCLIB reçoit le titre, l’artiste, l’album et la durée des morceaux sans paroles. Le contact est envoyé au service choisi."));
+        if ui
+            .add_enabled(
+                enabled,
+                Button::new(tr("Rechercher les paroles manquantes")),
+            )
+            .clicked()
+        {
+            action = Some(local::Mode::Lyrics(automation.contact.trim().to_owned()));
         }
     });
     action
@@ -416,7 +453,7 @@ impl Desktop {
         let mut action = None;
         if config.enabled && config.kind == Kind::Folder {
             ui.add_enabled_ui(!busy || collection.is_some_and(|c| c.loading), |ui| {
-                action = folder_panel(ui, collection, changed, &mut s.editor.contact);
+                action = folder_panel(ui, collection, changed, &mut s.draft[i].automation);
             });
         }
         if let Some(error) = s
@@ -428,6 +465,12 @@ impl Desktop {
             ui.colored_label(palette(ui).warning, error);
         }
         if let Some(mode) = action {
+            let config = s.draft[i].clone();
+            if !matches!(mode, local::Mode::Scan) {
+                s.editor.error = None;
+                self.start_local(config, mode, ctx);
+                return;
+            }
             let result = (|| -> Result<()> {
                 s.validate()?;
                 if changed {
@@ -443,9 +486,10 @@ impl Desktop {
                 return;
             }
             s.editor.error = None;
-            self.start_local(config.clone(), mode, ctx);
             if changed {
                 self.refresh_sources(ctx);
+            } else {
+                self.start_local(config, mode, ctx);
             }
         }
 
@@ -533,7 +577,7 @@ mod tests {
                     ui.weak("100 titres");
                 });
                 if kind == Kind::Folder {
-                    folder_panel(ui, None, true, &mut String::new());
+                    folder_panel(ui, None, true, &mut config.automation);
                 } else {
                     if kind == Kind::Emby {
                         source_card(ui, tr("Dossiers à synchroniser"), |ui| {

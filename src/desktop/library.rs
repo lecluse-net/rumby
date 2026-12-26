@@ -882,7 +882,7 @@ impl Artwork {
                 })
             }
             Self::Local(cache, key) => image_at(&cache.cover(key).ok()??, SIZE),
-            Self::Embedded(track) => embedded_cover(track, server, SIZE),
+            Self::Embedded(track) => embedded_cover(track, SIZE),
         }
     }
 }
@@ -924,20 +924,51 @@ impl Details {
         cache: Option<&Cache>,
         fallback: Option<&CoverKey>,
     ) -> Self {
-        let input = match &track.source {
-            TrackSource::Emby(id) => server.and_then(|server| server.emby.open(id).ok()),
-            TrackSource::Remote(source, id) => {
-                Source::Remote(source.clone(), id.clone()).open().ok()
+        let mut details = Self::default();
+        match &track.source {
+            TrackSource::Emby(_) => {
+                if let Some(key) = &track.cover {
+                    details.cover = get_cover(cache, server, key, fallback);
+                    details.artwork = Some(Artwork::Emby(key.clone()));
+                }
+                return details;
             }
-            TrackSource::File(file) => Source::File(file.clone()).open().ok(),
-        };
-        let mut details = input
-            .and_then(|mut input| read_tags(&mut input.reader).ok())
-            .unwrap_or_default();
-        if matches!(track.source, TrackSource::File(_))
-            && let Some(cache) = cache
+            TrackSource::Remote(source, _) => {
+                if let Some(cache) = cache
+                    && let Some(record) = super::sources::stored_track(cache, track)
+                {
+                    details.music.genre = record.genre;
+                    details.music.year = record.year;
+                    if let Some(art) = record.track.cover
+                        && track.source_id.as_ref() == Some(source)
+                    {
+                        let key = CoverKey::new(format!("provider:{source}:{}", art.id), art.tag);
+                        details.cover = cache
+                            .cover(&key)
+                            .ok()
+                            .flatten()
+                            .and_then(|b| image(&b))
+                            .or_else(|| {
+                                let bytes = super::sources::remote_cover(source, &art.id)?;
+                                let cover = image(&bytes)?;
+                                let _ = cache.store_cover(&key, &bytes);
+                                Some(cover)
+                            });
+                        details.artwork = Some(Artwork::Local(cache.clone(), key));
+                    }
+                }
+                return details;
+            }
+            TrackSource::File(path) => details = local_details(path, true, None),
+        }
+        if let Some(cache) = cache
             && let Some(record) = super::sources::stored_track(cache, track)
         {
+            if details.lyrics.is_empty()
+                && let Some(text) = super::sources::local::cached_lyrics(cache, track)
+            {
+                details.lyrics = parse_lyrics(&text);
+            }
             if details.music.genre.is_empty() {
                 details.music.genre = record.genre;
             }
@@ -952,24 +983,7 @@ impl Details {
             }
         }
         if details.cover.is_none() {
-            if let Some(key) = &track.cover
-                && let Some(cover) = get_cover(cache, server, key, fallback)
-            {
-                details.cover = Some(cover);
-                details.artwork = Some(Artwork::Emby(key.clone()));
-                return details;
-            }
-            if let (TrackSource::Emby(id), Some(server)) = (&track.source, server) {
-                let key = CoverKey::new(track.album_id.as_deref().unwrap_or(id), "");
-                if let Ok(bytes) = server.download_cover_at(&key, 480, 4 * 1024 * 1024)
-                    && let Some(cover) = image(&bytes)
-                {
-                    details.cover = Some(cover);
-                    details.artwork = Some(Artwork::Emby(key));
-                    return details;
-                }
-            }
-            details.cover = embedded_cover(track, server, 480);
+            details.cover = embedded_cover(track, 480);
         }
         if details.cover.is_some() {
             details.artwork = Some(Artwork::Embedded(Box::new(track.clone())));
@@ -998,21 +1012,16 @@ pub fn get_cover(
     image(&bytes)
 }
 
-fn embedded_cover(track: &Track, server: Option<&Server>, size: u32) -> Option<ColorImage> {
-    image_at(&cover_png(track, server, size)?, size)
+fn embedded_cover(track: &Track, size: u32) -> Option<ColorImage> {
+    image_at(&cover_png(track, size)?, size)
 }
 
-pub(super) fn cover_png(track: &Track, server: Option<&Server>, size: u32) -> Option<Vec<u8>> {
+pub(super) fn cover_png(track: &Track, size: u32) -> Option<Vec<u8>> {
     use std::process::Stdio;
-    let input = match &track.source {
-        TrackSource::Emby(id) => crate::media::MediaInput::emby(server?.emby.clone(), id).ok()?,
-        TrackSource::Remote(source, id) => {
-            crate::media::MediaInput::remote(super::sources::resolve(source, id).ok()?).ok()?
-        }
-        TrackSource::File(file) => {
-            crate::media::MediaInput::local(std::fs::canonicalize(file).ok()?)
-        }
+    let TrackSource::File(file) = &track.source else {
+        return None;
     };
+    let input = crate::media::MediaInput::local(std::fs::canonicalize(file).ok()?);
     let mut extract = crate::platform::command("ffmpeg");
     extract
         .env_remove("EMBY_TOKEN")
@@ -1215,7 +1224,80 @@ fn ogg_comments<T: Default>(
     }
 }
 
+// A server catalogue is authoritative. Only an explicit request for embedded
+// lyrics may open a second audio stream, and it never updates catalogue fields.
+pub(super) fn stream_lyrics(track: &Track, server: Option<&Server>) -> Vec<Lyric> {
+    let input = match &track.source {
+        TrackSource::Emby(id) => server.and_then(|s| s.emby.open(id).ok()),
+        TrackSource::Remote(source, id) => Source::Remote(source.clone(), id.clone()).open().ok(),
+        TrackSource::File(_) => None,
+    };
+    input
+        .and_then(|mut i| read_tags_inner(&mut i.reader, false).ok())
+        .map(|d| d.lyrics)
+        .unwrap_or_default()
+}
+
+pub(super) fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ["lrc", "LRC", "txt", "TXT"]
+        .into_iter()
+        .map(|ext| path.with_extension(ext))
+}
+
+fn sidecar_text(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 1024 * 1024;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= LIMIT as usize).then_some(text)
+}
+
+fn prefer_lyrics(best: &mut Vec<Lyric>, candidate: Vec<Lyric>) {
+    if candidate.iter().any(|l| !l.text.trim().is_empty())
+        && (best.is_empty() || (best[0].time.is_none() && candidate[0].time.is_some()))
+    {
+        *best = candidate;
+    }
+}
+
+pub(super) fn local_details(path: &Path, cover: bool, probed: Option<String>) -> Details {
+    let mut details = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut file| read_tags_inner(&mut file, cover).ok())
+        .unwrap_or_default();
+    if path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "m4a" | "m4b" | "mp4" | "alac"
+        )
+    }) && let Some(text) = probed.or_else(|| super::sources::local::mp4_lyrics(path))
+    {
+        prefer_lyrics(&mut details.lyrics, parse_lyrics(&text));
+    }
+    for file in sidecars(path) {
+        if details.lyrics.first().is_some_and(|l| l.time.is_some()) {
+            break;
+        }
+        if let Some(text) = sidecar_text(&file) {
+            prefer_lyrics(&mut details.lyrics, parse_lyrics(&text));
+        }
+    }
+    details
+}
+
+#[cfg(test)]
 fn read_tags(input: &mut impl Read) -> Result<Details> {
+    read_tags_inner(input, true)
+}
+
+fn read_tags_inner(input: &mut impl Read, cover: bool) -> Result<Details> {
     let mut header = [0; 42];
     input.read_exact(&mut header[..4])?;
     if &header[..4] != b"fLaC" {
@@ -1245,7 +1327,7 @@ fn read_tags(input: &mut impl Read) -> Result<Details> {
         let kind = block[0] & 0x7f;
         block[0] = 0;
         let length = u32::from_be_bytes(block);
-        if matches!(kind, 4 | 6) && length <= 8 * 1024 * 1024 {
+        if (kind == 4 || (cover && kind == 6)) && length <= 8 * 1024 * 1024 {
             let mut data = vec![0; length as usize];
             input.read_exact(&mut data)?;
             if kind == 4 {
@@ -1319,6 +1401,7 @@ fn comments(data: &[u8], music: &mut MusicTags) -> Option<Vec<Lyric>> {
 }
 
 fn parse_lyrics(text: &str) -> Vec<Lyric> {
+    let text = text.trim_start_matches('\u{feff}');
     let mut timed = Vec::new();
     for line in text.lines() {
         let mut tail = line.trim();
@@ -1414,6 +1497,30 @@ mod tests {
         assert!(bytes.len() - 10 < 128);
         bytes[9] = (bytes.len() - 10) as u8;
         bytes
+    }
+
+    #[test]
+    fn service_details_do_not_open_audio_or_guess_cover_ids() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = Server::from_settings(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "test",
+            "",
+        )
+        .unwrap();
+        let mut track = Track::local("unused".into());
+        track.source = TrackSource::Emby("song".into());
+        assert!(
+            Details::load(&track, Some(&server), None, None)
+                .cover
+                .is_none()
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(cover_png(&track, 480).is_none());
     }
 
     #[test]

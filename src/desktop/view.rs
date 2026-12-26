@@ -2116,8 +2116,24 @@ impl Desktop {
             return;
         }
         if self.lyrics.is_empty() {
-            if self.current.is_some() {
-                ui.label(muted(ui, tr("Aucune parole intégrée.")));
+            if let Some(track) = &self.current {
+                if matches!(track.source, TrackSource::File(_)) {
+                    ui.label(muted(ui, tr("Aucune parole disponible.")));
+                } else if ui
+                    .button(tr("Lire les paroles intégrées au flux"))
+                    .clicked()
+                {
+                    let track = track.clone();
+                    let server = self.server.clone();
+                    let version = self.detail_version;
+                    self.loading_details = true;
+                    self.background(ui.ctx(), move || {
+                        super::Message::StreamLyrics(
+                            version,
+                            super::library::stream_lyrics(&track, server.as_ref()),
+                        )
+                    });
+                }
             }
             return;
         }

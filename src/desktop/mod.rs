@@ -266,6 +266,7 @@ enum RepeatMode {
 }
 
 enum Message {
+    LocalIndexed(String, sources::local::Job, Vec<sources::Entry>),
     Local(
         String,
         sources::local::Job,
@@ -302,6 +303,7 @@ enum Message {
     SyncFinished(u64, std::result::Result<(), String>),
     Page(Slot, u64, std::result::Result<ListingPage, String>),
     Details(u64, Details),
+    StreamLyrics(u64, Vec<Lyric>),
     LargeCover(u64, Option<egui::ColorImage>),
     PlayingCover(u64, Option<egui::ColorImage>),
     SelectionCover(u64, Option<egui::ColorImage>),
@@ -1963,7 +1965,7 @@ impl Desktop {
         self.restart(position);
         self.waveform.load(&track.source, self.server.as_ref(), ctx);
         let server = self.server.clone();
-        let cache = if matches!(track.source, TrackSource::File(_)) {
+        let cache = if !matches!(track.source, TrackSource::Emby(_)) {
             self.sources.cache.clone()
         } else {
             self.cache.clone()
@@ -2135,6 +2137,7 @@ fn random_index(length: usize) -> usize {
 impl Desktop {
     fn handle_message(&mut self, message: Message, ctx: &Context) {
         match message {
+            Message::LocalIndexed(key, job, rows) => self.local_indexed(&key, &job, rows),
             Message::Local(key, job, result) => self.finish_local(key, job, result, ctx),
             Message::ServerPlaylists(version, key, playlists) => {
                 self.sources.playlists(version, &key, playlists)
@@ -2317,6 +2320,15 @@ impl Desktop {
                 self.loading_details = false;
             }
             Message::Details(..) => {}
+            Message::StreamLyrics(version, lyrics) => {
+                if version == self.detail_version {
+                    self.lyrics = lyrics;
+                    self.loading_details = false;
+                    if self.lyrics.is_empty() {
+                        self.error = Some(tr("Aucune parole intégrée.").into());
+                    }
+                }
+            }
             Message::LargeCover(version, image) => self.finish_artwork(version, image, ctx),
             Message::PlayingCover(version, image) if version == self.detail_version => {
                 if let Some(image) = image

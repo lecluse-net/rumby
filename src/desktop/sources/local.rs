@@ -2,7 +2,7 @@
 use crate::desktop::i18n::tr;
 mod online;
 
-use super::super::CoverKey;
+use super::super::{CoverKey, library};
 use super::{Cache, Config, Entry, Kind, Record, Track, TrackSource, records, write_record};
 use crate::{Result, platform};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,6 +17,39 @@ use std::sync::{
 };
 use std::time::{Duration, UNIX_EPOCH};
 
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Automation {
+    pub filenames: bool,
+    pub metadata: bool,
+    pub lyrics: bool,
+    pub contact: String,
+}
+
+impl Automation {
+    pub(super) fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.metadata || self.lyrics {
+            online::validate_contact(self.contact.trim())?;
+        }
+        Ok(())
+    }
+
+    fn steps(&self) -> impl Iterator<Item = Mode> {
+        let contact = || self.contact.trim().to_owned();
+        [
+            self.filenames.then_some(Mode::Filenames),
+            self.metadata.then(|| Mode::Online(contact())),
+            self.lyrics.then(|| Mode::Lyrics(contact())),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Progress {
     pub stage: String,
@@ -25,15 +58,25 @@ pub(super) struct Progress {
     pub changed: usize,
     pub errors: usize,
     pub detail: String,
+    pub missing: Option<(usize, usize)>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Default, Clone)]
 pub(in crate::desktop) struct Job {
+    pub(super) automation: Automation,
     pub(super) progress: Arc<Mutex<Progress>>,
     pub(super) cancel: Arc<AtomicBool>,
 }
 
 impl Job {
+    pub(super) fn new(automation: Automation) -> Self {
+        Self {
+            automation,
+            ..Default::default()
+        }
+    }
+
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -93,6 +136,8 @@ fn timestamp(path: &Path) -> Result<String> {
 struct File {
     path: PathBuf,
     picture: Option<PathBuf>,
+    audio: String,
+    lyrics: String,
     stamp: String,
 }
 
@@ -103,6 +148,7 @@ fn discover(root: &Path, job: &Job) -> Result<Vec<File>> {
         job.check()?;
         let mut audio = Vec::new();
         let mut pictures = Vec::new();
+        let mut sidecars = std::collections::HashSet::new();
         for entry in fs::read_dir(&dir).map_err(|e| format!("{} · {e}", dir.display()))? {
             job.check()?;
             let entry = entry?;
@@ -122,11 +168,14 @@ fn discover(root: &Path, job: &Job) -> Result<Vec<File>> {
                 .to_ascii_lowercase()
                 .as_str()
             {
-                "mp3" | "flac" | "wav" | "aif" | "aiff" | "m4a" | "aac" | "opus" | "ogg"
-                | "oga" | "wma" | "alac" | "ape" | "wv" | "dsf" | "dff" | "m4b" | "mpc" => {
+                "mp3" | "flac" | "wav" | "aif" | "aiff" | "m4a" | "mp4" | "aac" | "opus"
+                | "ogg" | "oga" | "wma" | "alac" | "ape" | "wv" | "dsf" | "dff" | "m4b" | "mpc" => {
                     audio.push(path)
                 }
                 "jpg" | "jpeg" | "png" => pictures.push(path),
+                "lrc" | "txt" => {
+                    sidecars.insert(path);
+                }
                 _ => {}
             }
         }
@@ -146,13 +195,24 @@ fn discover(root: &Path, job: &Job) -> Result<Vec<File>> {
                 .and_then(named)
                 .or(album)
                 .cloned();
-            let mut stamp = timestamp(&path)?;
+            let audio = timestamp(&path)?;
+            let mut stamp = audio.clone();
+            let mut lyrics = String::new();
+            for sidecar in library::sidecars(&path) {
+                if sidecars.contains(&sidecar)
+                    && let Ok(time) = timestamp(&sidecar)
+                {
+                    lyrics.push_str(&format!("|{}:{time}", sidecar.display()));
+                }
+            }
             if let Some(pic) = &picture {
                 stamp.push_str(&format!("|{}:{}", pic.display(), timestamp(pic)?));
             }
             files.push(File {
                 path,
                 picture,
+                audio,
+                lyrics,
                 stamp,
             });
         }
@@ -162,10 +222,10 @@ fn discover(root: &Path, job: &Job) -> Result<Vec<File>> {
     Ok(files)
 }
 
-fn probe(path: &Path) -> Result<(Record, bool)> {
+fn probe(path: &Path) -> Result<(Record, bool, String)> {
     let output=platform::command("ffprobe").env_remove("EMBY_TOKEN").args([
         "-v","error","-protocol_whitelist","file","-show_entries",
-        "stream=codec_type,codec_name,bits_per_sample,bits_per_raw_sample,sample_rate,bit_rate,duration:stream_disposition=attached_pic:stream_tags=title,artist,album,album_artist,date,genre,track,disc,musicbrainz_albumid,musicbrainz_trackid:format=duration,bit_rate:format_tags=title,artist,album,album_artist,date,genre,track,disc,musicbrainz_albumid,musicbrainz_trackid",
+        "stream=codec_type,codec_name,bits_per_sample,bits_per_raw_sample,sample_rate,bit_rate,duration:stream_disposition=attached_pic:stream_tags=title,artist,album,album_artist,date,genre,track,disc,lyrics,musicbrainz_albumid,musicbrainz_trackid:format=duration,bit_rate:format_tags=title,artist,album,album_artist,date,genre,track,disc,lyrics,musicbrainz_albumid,musicbrainz_trackid",
         "-of","json","-i"]).arg(path).output()?;
     if !output.status.success() {
         return Err(tr("FFprobe ne peut pas lire ce fichier.").into());
@@ -234,7 +294,30 @@ fn probe(path: &Path) -> Result<(Record, bool)> {
         recording: tag("musicbrainz_trackid"),
         art: None,
     };
-    Ok((r, attached))
+    Ok((r, attached, tag("lyrics")))
+}
+
+pub(in crate::desktop) fn mp4_lyrics(path: &Path) -> Option<String> {
+    probe(path).ok().map(|(_, _, lyrics)| lyrics)
+}
+
+pub(in crate::desktop) fn cached_lyrics(cache: &Cache, track: &Track) -> Option<String> {
+    let TrackSource::File(path) = &track.source else {
+        return None;
+    };
+    cache
+        .index()
+        .ok()?
+        .query_row(
+            "SELECT online FROM local_lyrics WHERE source=?1 AND id=?2 AND audio=?3",
+            params![
+                track.source_id.as_ref()?,
+                serde_json::to_vec(&track.source).ok()?,
+                timestamp(path).ok()?
+            ],
+            |row| row.get(0),
+        )
+        .ok()
 }
 
 fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Result<()> {
@@ -259,15 +342,18 @@ fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Re
         job.report(&progress);
         let path = serde_json::to_vec(&TrackSource::File(file.path.clone()))?;
         db.execute("INSERT INTO seen VALUES(?1)", [&path])?;
-        let previous: Option<String> = db
+        let previous: Option<(String, Option<String>, Option<String>)> = db
             .query_row(
-                "SELECT stamp FROM tracks WHERE source=?1 AND id=?2",
+                "SELECT t.stamp,l.audio,l.stamp FROM tracks t LEFT JOIN local_lyrics l USING(source,id)
+                 WHERE t.source=?1 AND t.id=?2",
                 params![key, path],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if previous.as_deref() != Some(&file.stamp) {
-            let (mut r, attached) = match probe(&file.path) {
+        let mut probed = None;
+        let mut changed = false;
+        if previous.as_ref().map(|p| &p.0) != Some(&file.stamp) {
+            let (mut r, attached, text) = match probe(&file.path) {
                 Ok(result) => result,
                 Err(err) if err.downcast_ref::<std::io::Error>().is_some() => return Err(err),
                 Err(_) => {
@@ -276,9 +362,20 @@ fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Re
                     continue;
                 }
             };
+            probed = Some(text);
             r.track.source_id = Some(key.to_owned());
+            // A replacement folder image must not discard manually completed tags.
+            if previous.as_ref().and_then(|p| p.1.as_ref()) == Some(&file.audio) {
+                let data: Vec<u8> = db.query_row(
+                    "SELECT data FROM tracks WHERE source=?1 AND id=?2",
+                    params![key, path],
+                    |row| row.get(0),
+                )?;
+                r = serde_json::from_slice(&data)?;
+                r.art = None;
+            }
             if attached {
-                r.art = super::super::library::cover_png(&r.track, None, 1600)
+                r.art = library::cover_png(&r.track, 1600)
                     .and_then(|bytes| save_art(cache, &bytes).ok());
             }
             if r.art.is_none()
@@ -295,14 +392,30 @@ fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Re
                     .clone();
             }
             write_record(db, key, &r, &file.stamp)?;
-            progress.changed += 1;
+            changed = true;
         }
+        if !previous.is_some_and(|(_, audio, lyrics)| {
+            audio.as_ref() == Some(&file.audio) && lyrics.as_ref() == Some(&file.lyrics)
+        }) {
+            let details = library::local_details(&file.path, false, probed);
+            let available = details.lyrics.iter().any(|l| !l.text.trim().is_empty());
+            db.execute("INSERT INTO local_lyrics(source,id,audio,stamp,available) VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT(source,id) DO UPDATE SET audio=excluded.audio, stamp=excluded.stamp,
+                available=excluded.available, online=CASE WHEN audio=excluded.audio THEN online END",
+                params![key,path,file.audio,file.lyrics,available])?;
+            changed = true;
+        }
+        progress.changed += usize::from(changed);
         progress.done += 1;
     }
     job.check()?;
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM tracks WHERE source=?1 AND id NOT IN (SELECT path FROM seen)",
+        [key],
+    )?;
+    tx.execute(
+        "DELETE FROM local_lyrics WHERE source=?1 AND id NOT IN (SELECT path FROM seen)",
         [key],
     )?;
     tx.commit()?;
@@ -312,9 +425,85 @@ fn scan(cache: &Cache, db: &Connection, key: &str, root: &Path, job: &Job) -> Re
     Ok(())
 }
 
+fn normalized(s: &str) -> String {
+    s.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn hints(r: &Record) -> (&str, &str) {
+    let t = &r.track;
+    if r.title_from_file {
+        let raw = t.title.trim();
+        let rest = raw.trim_start_matches(|c: char| c.is_ascii_digit());
+        let title = if (1..=3).contains(&(raw.len() - rest.len()))
+            && rest.starts_with([' ', '-', '.', '_'])
+        {
+            rest.trim_start_matches([' ', '-', '.', '_'])
+        } else {
+            raw
+        };
+        if let Some((artist, name)) = title.split_once(" - ")
+            && (t.artist.is_empty() || normalized(&t.artist) == normalized(artist))
+        {
+            return (artist, name);
+        }
+        if !title.is_empty() {
+            return (&t.artist, title);
+        }
+    }
+    (&t.artist, &t.title)
+}
+
+fn filenames(db: &Connection, key: &str, job: &Job) -> Result<()> {
+    let rows = records(db, key)?;
+    let mut p = Progress {
+        stage: tr("Noms de fichiers").into(),
+        total: rows.len(),
+        ..Default::default()
+    };
+    for mut r in rows {
+        job.check()?;
+        if let TrackSource::File(path) = &r.track.source
+            && let Some(stem) = path.file_stem().and_then(|v| v.to_str())
+            && stem.contains(" - ")
+            && r.title_from_file
+        {
+            let (artist, title) = hints(&r);
+            if !artist.trim().is_empty()
+                && !title.trim().is_empty()
+                && title != stem
+                && stem.ends_with(&format!("{artist} - {title}"))
+            {
+                let title = title.trim().to_owned();
+                if r.track.artist.is_empty() {
+                    r.track.artist = artist.trim().into();
+                }
+                r.track.title = title;
+                r.title_from_file = false;
+                db.execute(
+                    "UPDATE tracks SET data=?1 WHERE source=?2 AND id=?3",
+                    params![
+                        serde_json::to_vec(&r)?,
+                        key,
+                        serde_json::to_vec(&r.track.source)?
+                    ],
+                )?;
+                p.changed += 1;
+            }
+        }
+        p.done += 1;
+        job.report(&p);
+    }
+    Ok(())
+}
+
 pub(super) enum Mode {
     Scan,
     Online(String),
+    Lyrics(String),
+    Filenames,
 }
 
 pub(super) fn cached(cache: &Cache, key: &str) -> Result<Vec<Entry>> {
@@ -324,18 +513,73 @@ pub(super) fn cached(cache: &Cache, key: &str) -> Result<Vec<Entry>> {
         .collect())
 }
 
-pub(super) fn run(cache: &Cache, config: &Config, mode: Mode, job: &Job) -> Result<Vec<Entry>> {
+#[cfg(test)]
+fn run(cache: &Cache, config: &Config, mode: Mode, job: &Job) -> Result<Vec<Entry>> {
+    run_with_preview(cache, config, mode, job, |_| {})
+}
+
+pub(super) fn run_with_preview(
+    cache: &Cache,
+    config: &Config,
+    mode: Mode,
+    job: &Job,
+    preview: impl FnOnce(Vec<Entry>),
+) -> Result<Vec<Entry>> {
     if !config.enabled || config.kind != Kind::Folder {
         return Err(tr("Un dossier local est requis.").into());
     }
     config.validate()?;
     let db = cache.index()?;
     let key = config.key();
-    match mode {
-        Mode::Online(contact) => online::enrich(cache, &db, &key, job, &contact)?,
-        Mode::Scan => scan(cache, &db, &key, Path::new(&config.address), job)?,
+    let perform = |step| match step {
+        Mode::Online(contact) => online::enrich(cache, &db, &key, job, &contact),
+        Mode::Lyrics(contact) => online::lyrics(&db, &key, job, &contact),
+        Mode::Filenames => filenames(&db, &key, job),
+        Mode::Scan => scan(cache, &db, &key, Path::new(&config.address), job),
+    };
+    let scanning = matches!(mode, Mode::Scan);
+    perform(mode)?;
+    if scanning {
+        let mut summary = job.progress.lock().unwrap().clone();
+        let mut preview = Some(preview);
+        for step in config.automation.steps() {
+            job.check()?;
+            if !matches!(step, Mode::Filenames)
+                && let Some(show) = preview.take()
+            {
+                show(records(&db, &key)?.into_iter().map(Record::entry).collect());
+            }
+            job.report(&Progress::default());
+            let label = match &step {
+                Mode::Online(_) => "MusicBrainz",
+                Mode::Lyrics(_) => "LRCLIB",
+                Mode::Filenames => tr("Noms de fichiers"),
+                Mode::Scan => tr("Indexation locale"),
+            };
+            let result = perform(step);
+            job.check()?;
+            let progress = job.progress.lock().unwrap();
+            summary.changed += progress.changed;
+            summary.errors += progress.errors;
+            if let Err(error) = result {
+                summary.warnings.push(format!("{label} · {error}"));
+                summary.errors += 1;
+            }
+        }
+        job.report(&summary);
     }
-    Ok(records(&db, &key)?.into_iter().map(Record::entry).collect())
+    let rows = records(&db, &key)?;
+    let incomplete = rows
+        .iter()
+        .filter(|r| r.title_from_file || r.track.artist.is_empty() || r.track.album.is_empty())
+        .count();
+    let missing = db.query_row(
+        "SELECT count(*) FROM local_lyrics WHERE source=?1 AND available=0 AND online IS NULL",
+        [&key],
+        |r| r.get::<_, i64>(0),
+    )?;
+    job.progress.lock().unwrap().missing = Some((incomplete, missing as usize));
+    Ok(rows.into_iter().map(Record::entry).collect())
 }
 
 #[cfg(test)]
@@ -343,6 +587,40 @@ mod tests {
     use super::super::{Collection, Sources, store_rows, stored_track};
     use super::*;
     use crate::desktop::catalog::Catalog;
+
+    #[test]
+    fn folder_settings_round_trip_and_select_only_requested_steps() {
+        let legacy: Config =
+            serde_json::from_str(r#"{"kind":"Folder","name":"Albums","address":"/music"}"#)
+                .unwrap();
+        assert_eq!(legacy.automation.steps().count(), 0);
+        for mask in 0..8 {
+            let mut config = legacy.clone();
+            config.automation = Automation {
+                filenames: mask & 1 != 0,
+                metadata: mask & 2 != 0,
+                lyrics: mask & 4 != 0,
+                contact: String::new(),
+            };
+            assert_eq!(config.automation.validate().is_ok(), mask < 2);
+            config.automation.contact = "test@example.org".into();
+            let saved = serde_json::to_string(&config).unwrap();
+            let loaded: Config = serde_json::from_str(&saved).unwrap();
+            assert!(loaded == config);
+            assert_eq!(loaded.key(), legacy.key());
+            let mut steps = loaded.automation.steps();
+            if mask & 1 != 0 {
+                assert!(matches!(steps.next(), Some(Mode::Filenames)));
+            }
+            if mask & 2 != 0 {
+                assert!(matches!(steps.next(),Some(Mode::Online(c)) if c == "test@example.org"));
+            }
+            if mask & 4 != 0 {
+                assert!(matches!(steps.next(),Some(Mode::Lyrics(c)) if c == "test@example.org"));
+            }
+            assert!(steps.next().is_none());
+        }
+    }
 
     struct Scratch(PathBuf);
     impl Drop for Scratch {
@@ -413,6 +691,15 @@ mod tests {
             ..Default::default()
         };
         let rows = run(&cache, &config, Mode::Scan, &Job::default())?;
+        let mut service = config.clone();
+        service.kind = Kind::Plex;
+        for mode in [
+            Mode::Filenames,
+            Mode::Lyrics("test@example.org".into()),
+            Mode::Online("test@example.org".into()),
+        ] {
+            assert!(run(&cache, &service, mode, &Job::default()).is_err());
+        }
         let mut off = config.clone();
         off.enabled = false;
         assert!(run(&cache, &off, Mode::Scan, &Job::default()).is_err());
@@ -466,6 +753,78 @@ mod tests {
         let job = Job::default();
         run(&cache, &config, Mode::Scan, &job)?;
         assert_eq!(job.progress.lock().unwrap().changed, 0);
+        assert_eq!(job.progress.lock().unwrap().missing, Some((0, 1)));
+        let get = || library::Details::load(track, None, Some(&cache), None).lyrics;
+        fs::write(path.with_extension("txt"), "Test")?;
+        run(&cache, &config, Mode::Scan, &job)?;
+        assert_eq!(job.progress.lock().unwrap().missing, Some((0, 0)));
+        assert_eq!(get()[0].text, "Test");
+        fs::write(path.with_extension("lrc"), "\u{feff}[00:00.25]Test")?;
+        run(&cache, &config, Mode::Scan, &job)?;
+        assert_eq!(get()[0].time, Some(0.25));
+        assert_eq!(job.progress.lock().unwrap().changed, 1);
+        run(&cache, &config, Mode::Scan, &job)?;
+        assert_eq!(job.progress.lock().unwrap().changed, 0);
+        fs::remove_file(path.with_extension("txt"))?;
+        fs::remove_file(path.with_extension("lrc"))?;
+        run(&cache, &config, Mode::Scan, &job)?;
+        assert!(get().is_empty());
+        assert_eq!(job.progress.lock().unwrap().missing, Some((0, 1)));
+        db.execute(
+            "UPDATE local_lyrics SET online='[00:00.50]Cache' WHERE source=?1",
+            [config.key()],
+        )?;
+        assert_eq!(get()[0].time, Some(0.5));
+        fs::write(path.with_extension("txt"), "Local")?;
+        assert_eq!(get()[0].text, "Local");
+
+        let mp4 = album.join("02 - Artiste - Démo.m4a");
+        assert!(
+            platform::command("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-i"])
+                .arg(&path)
+                .args(["-map_metadata", "-1", "-metadata", "lyrics=[00:00.75]Test"])
+                .arg(&mp4)
+                .status()?
+                .success()
+        );
+        let added = run(&cache, &config, Mode::Scan, &job)?;
+        assert_eq!(added.len(), 2);
+        assert_eq!(job.progress.lock().unwrap().missing, Some((1, 0)));
+        let new = added
+            .iter()
+            .find(|r| r.track.source != track.source)
+            .unwrap();
+        assert_eq!(new.track.artist, "");
+        assert_eq!(
+            library::Details::load(&new.track, None, Some(&cache), None).lyrics[0].time,
+            Some(0.75)
+        );
+        let mut automatic = config.clone();
+        automatic.automation.filenames = true;
+        // Invalid contact in hand-edited settings must not hide a successful local scan.
+        automatic.automation.metadata = true;
+        automatic.automation.lyrics = true;
+        let mut shown = false;
+        let filled = run_with_preview(&cache, &automatic, Mode::Scan, &job, |rows| {
+            assert!(rows.iter().any(|r| r.track.title == "Démo"));
+            shown = true;
+        })?;
+        assert!(shown);
+        assert_eq!(job.progress.lock().unwrap().warnings.len(), 2);
+        run(&cache, &automatic, Mode::Filenames, &job)?;
+        assert!(job.progress.lock().unwrap().warnings.is_empty());
+        let new = filled
+            .iter()
+            .find(|r| r.track.source != track.source)
+            .unwrap();
+        assert_eq!(new.track.artist, "Artiste");
+        assert_eq!(new.track.title, "Démo");
+        image::RgbImage::new(32, 32).save(&image)?;
+        let refreshed = run(&cache, &config, Mode::Scan, &job)?;
+        assert!(refreshed.iter().any(|r| r.track.title == "Démo"));
+        assert!(run(&cache, &config, Mode::Lyrics(String::new()), &job).is_err());
+        fs::remove_file(mp4)?;
         let original = rows[0].art.clone();
         image::RgbImage::from_pixel(240, 200, image::Rgb([1, 2, 3])).save(image)?;
         let changed = run(&cache, &config, Mode::Scan, &job)?;

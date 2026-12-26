@@ -12,7 +12,7 @@ use providers::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-pub(crate) fn resolve(source: &str, id: &str) -> Result<Request> {
+fn remote_config(source: &str) -> Result<Config> {
     let mut config = Preferences::load()?
         .sources
         .into_iter()
@@ -26,7 +26,15 @@ pub(crate) fn resolve(source: &str, id: &str) -> Result<Request> {
             server.connect()?.emby.base
         };
     }
-    config.stream(id)
+    Ok(config)
+}
+
+pub(crate) fn resolve(source: &str, id: &str) -> Result<Request> {
+    remote_config(source)?.stream(id)
+}
+
+pub(super) fn remote_cover(source: &str, id: &str) -> Option<Vec<u8>> {
+    remote_config(source).ok()?.cover_bytes(id)
 }
 
 impl Preferences {
@@ -41,6 +49,7 @@ impl Preferences {
             address: self.address.trim().into(),
             token: self.token.trim().into(),
             user: self.user.trim().into(),
+            automation: Default::default(),
         };
         let Some(server) = config.server() else {
             return;
@@ -75,7 +84,7 @@ fn emby_rows(key: &str, items: &[Item]) -> Vec<Entry> {
             row.track.source = TrackSource::Remote(key.into(), item.id.clone());
             row.track.source_id = Some(key.into());
             // IDs used by the server-specific navigation must never resolve on another server.
-            row.track.cover = None;
+            row.provider_art = row.track.cover.take();
             row.track.album_id = None;
             row.track.artist_id = None;
             row
@@ -85,7 +94,7 @@ fn emby_rows(key: &str, items: &[Item]) -> Vec<Entry> {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Record {
-    track: Track,
+    pub(super) track: Track,
     codec: String,
     bits: u64,
     rate: u64,
@@ -103,6 +112,9 @@ pub(super) struct Record {
 impl Record {
     fn entry(self) -> Entry {
         let mut row = Entry::new(self.track, &self.codec, self.bits, self.rate, self.kbps);
+        if matches!(row.track.source, TrackSource::Remote(..)) {
+            row.provider_art = row.track.cover.take();
+        }
         row.number = (self.disc, self.number);
         row.art = self.art;
         row.genre = self.genre;
@@ -159,6 +171,7 @@ fn store_rows(cache: &Cache, key: &str, rows: &[Entry], account: Option<&str>) -
     for row in rows {
         let mut track = row.track.clone();
         track.source_id = Some(key.into());
+        track.cover = row.provider_art.clone();
         let record = Record {
             track,
             codec: row.format.split(" · ").next().unwrap_or_default().into(),
@@ -181,6 +194,7 @@ fn store_rows(cache: &Cache, key: &str, rows: &[Entry], account: Option<&str>) -
 }
 
 pub(super) struct Entry {
+    provider_art: Option<super::CoverKey>,
     track: Track,
     art: Option<String>,
     genre: String,
@@ -224,6 +238,7 @@ impl Entry {
         Self {
             track,
             art: None,
+            provider_art: None,
             genre: String::new(),
             year: None,
             quality: (lossless, bits, rate, kbps),
@@ -343,6 +358,12 @@ impl Sources {
                 continue;
             }
             if config.kind == Kind::Folder && collection.loading {
+                if let Some(job) = &collection.job
+                    && job.automation != config.automation
+                {
+                    job.stop();
+                    self.pending.push_back(config);
+                }
                 continue;
             }
             collection.loading = false;
@@ -380,6 +401,9 @@ impl Sources {
         let mut names = std::collections::HashSet::new();
         for config in &self.draft {
             config.validate()?;
+            if config.enabled && config.kind == Kind::Folder {
+                config.automation.validate()?;
+            }
             if !keys.insert(config.key()) || !names.insert(config.name.trim().to_lowercase()) {
                 return Err(tr(
                     "Chaque source doit avoir un nom et un compte ou une adresse distincts.",
@@ -671,7 +695,7 @@ impl Desktop {
         if collection.loading || !config.enabled || config.kind != Kind::Folder {
             return;
         }
-        let job = local::Job::default();
+        let job = local::Job::new(config.automation.clone());
         collection.job = Some(job.clone());
         collection.error = None;
         collection.loading = true;
@@ -692,11 +716,28 @@ impl Desktop {
             }
             let result = cache
                 .ok_or_else(|| Box::<dyn std::error::Error>::from(tr("Cache indisponible.")))
-                .and_then(|cache| local::run(&cache, &config, mode, &job))
+                .and_then(|cache| {
+                    local::run_with_preview(&cache, &config, mode, &job, |rows| {
+                        let _ = send.send(Message::LocalIndexed(key.clone(), job.clone(), rows));
+                        root.request_repaint_of(eframe::egui::ViewportId::ROOT);
+                    })
+                })
                 .map_err(|e| e.to_string());
             root.request_repaint_of(eframe::egui::ViewportId::ROOT);
             Message::Local(key, job, result)
         });
+    }
+
+    pub(super) fn local_indexed(&mut self, key: &str, job: &local::Job, rows: Vec<Entry>) {
+        if let Some(c) = self.sources.collections.get_mut(key)
+            && c.loading
+            && c.job
+                .as_ref()
+                .is_some_and(|active| std::sync::Arc::ptr_eq(&active.cancel, &job.cancel))
+        {
+            c.rows = rows;
+            self.sources.dirty = true;
+        }
     }
 
     pub(super) fn finish_local(
@@ -847,6 +888,7 @@ mod tests {
                 address: format!("https://{host}.local"),
                 token: "secret".into(),
                 user: String::new(),
+                automation: Default::default(),
             });
         }
         let id = "shared-id";
@@ -906,6 +948,7 @@ mod tests {
             address: format!("http://{}", socket.local_addr().unwrap()),
             token: "test-token".into(),
             user: String::new(),
+            automation: Default::default(),
         };
         thread::scope(|scope| {
             let worker=scope.spawn(move||{
@@ -1001,7 +1044,7 @@ mod tests {
                 (
                     "songOffset=0",
                     "apiKey=test-token",
-                    r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a&b","title":"Essai","duration":90}]}}}"#,
+                    r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a&b","title":"Essai","duration":90,"genre":"Rock","year":2024,"coverArt":"art-1"}]}}}"#,
                 ),
                 (
                     "songOffset=1",
@@ -1011,6 +1054,10 @@ mod tests {
             ],
         );
         assert_eq!(rows[0].track.duration, 90.);
+        assert_eq!(rows[0].genre, "Rock");
+        assert_eq!(rows[0].year, Some(2024));
+        assert_eq!(rows[0].provider_art.as_ref().unwrap().id, "art-1");
+        assert!(rows[0].track.cover.is_none());
     }
 
     #[test]
@@ -1022,6 +1069,7 @@ mod tests {
             address: "https://music.example/sub".into(),
             user: "A & B".into(),
             token: "abc&def".into(),
+            automation: Default::default(),
         };
         let r = c.stream("x&y").unwrap();
         assert!(r.url.contains("/sub/rest/stream.view?format=raw&id=x%26y"));

@@ -1,4 +1,4 @@
-use super::super::library::Item;
+use super::super::library::{CoverKey, Item};
 use super::{Entry, Track, TrackSource};
 use crate::desktop::i18n::tr;
 use crate::{
@@ -41,6 +41,8 @@ pub(crate) struct Config {
     pub(super) address: String,
     pub(super) user: String,
     pub(super) token: String,
+    #[serde(skip_serializing_if = "super::local::Automation::is_default")]
+    pub(super) automation: super::local::Automation,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -51,6 +53,7 @@ impl Default for Config {
             address: String::new(),
             user: String::new(),
             token: String::new(),
+            automation: Default::default(),
         }
     }
 }
@@ -145,6 +148,45 @@ impl Config {
         })
     }
 
+    pub(super) fn cover_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let path = match self.kind {
+            Kind::Jellyfin | Kind::Emby if valid_item_id(id) => {
+                format!("/Items/{id}/Images/Primary?MaxWidth=1200&MaxHeight=1200&Format=Jpg")
+            }
+            Kind::Plex
+                if id.starts_with("/library/metadata/")
+                    && id.contains("/thumb")
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/_-".contains(&c)) =>
+            {
+                id.to_owned()
+            }
+            Kind::OpenSubsonic => {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("id", id)
+                    .finish();
+                format!("/rest/getCoverArt.view?size=1200&{query}")
+            }
+            _ => return None,
+        };
+        let request = self.request(&path).ok()?;
+        let mut cmd = request.command();
+        cmd.args(["--max-time", "10"]);
+        let mut child = request.start(cmd).ok()?;
+        let mut bytes = vec![];
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        child
+            .0
+            .stdout
+            .take()?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() <= LIMIT as usize && child.0.wait().ok()?.success()).then_some(bytes)
+    }
+
     pub(super) fn stream(&self, id: &str) -> Result<Request> {
         if !self.indexed() {
             return Err(tr("Source indisponible.").into());
@@ -209,7 +251,7 @@ impl Config {
                         format!("&UserId={}", self.user)
                     };
                     format!(
-                        "/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaStreams,MediaSources&SortBy=SortName&SortOrder=Ascending&StartIndex={offset}&Limit=500{user}"
+                        "/Items?Recursive=true&IncludeItemTypes=Audio&Fields=MediaStreams,MediaSources,Genres&SortBy=SortName&SortOrder=Ascending&StartIndex={offset}&Limit=500{user}"
                     )
                 }
                 Kind::Plex => format!(
@@ -267,7 +309,7 @@ impl Config {
             }
             let mut row = Entry::item(&item);
             row.track.source = TrackSource::Remote(key.into(), item.id);
-            row.track.cover = None;
+            row.provider_art = row.track.cover.take();
             row.track.artist_id = None;
             row.track.album_id = None;
             return Ok(row);
@@ -301,6 +343,28 @@ impl Config {
                 .as_u64()
                 .unwrap_or_default(),
         );
+        entry.genre = if plex {
+            value["Genre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g["tag"].as_str())
+                .collect::<Vec<_>>()
+                .join("/")
+        } else {
+            text(&value["genre"])
+        };
+        entry.year = value["year"].as_u64().and_then(|v| v.try_into().ok());
+        let image = if plex {
+            value["parentThumb"]
+                .as_str()
+                .or_else(|| value["thumb"].as_str())
+        } else {
+            value["coverArt"].as_str()
+        };
+        entry.provider_art = image
+            .filter(|id| !id.is_empty())
+            .map(|id| CoverKey::new(id, ""));
         entry.number = (
             value[if plex { "parentIndex" } else { "discNumber" }]
                 .as_u64()

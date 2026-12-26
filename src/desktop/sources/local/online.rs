@@ -15,37 +15,6 @@ fn mbid(id: &str) -> bool {
         })
 }
 
-fn normalized(s: &str) -> String {
-    s.to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn hints(r: &Record) -> (&str, &str) {
-    let t = &r.track;
-    if r.title_from_file {
-        let raw = t.title.trim();
-        let rest = raw.trim_start_matches(|c: char| c.is_ascii_digit());
-        let title = if (1..=3).contains(&(raw.len() - rest.len()))
-            && rest.starts_with([' ', '-', '.', '_'])
-        {
-            rest.trim_start_matches([' ', '-', '.', '_'])
-        } else {
-            raw
-        };
-        if let Some((artist, name)) = title.split_once(" - ")
-            && (t.artist.is_empty() || normalized(&t.artist) == normalized(artist))
-        {
-            return (artist, name);
-        }
-        if !title.is_empty() {
-            return (&t.artist, title);
-        }
-    }
-    (&t.artist, &t.title)
-}
-
 fn query(r: &Record) -> Option<String> {
     let (artist, title) = hints(r);
     if title.is_empty() || (artist.is_empty() && r.track.album.is_empty()) {
@@ -240,6 +209,130 @@ fn download(id: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(super) fn validate_contact(contact: &str) -> Result<()> {
+    if !contact.is_ascii()
+        || contact.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !(contact.contains('@') || contact.starts_with("https://"))
+    {
+        return Err(tr("Indiquez un e-mail ou une URL de contact.").into());
+    }
+    Ok(())
+}
+
+fn matching_lyrics<'a>(track: &Track, data: &'a Value) -> Option<&'a str> {
+    if normalized(text(data, "trackName")) != normalized(&track.title)
+        || normalized(text(data, "artistName")) != normalized(&track.artist)
+        || (data["duration"].as_f64()? - track.duration).abs() > 2.0
+        || data["instrumental"] == true
+    {
+        return None;
+    }
+    ["syncedLyrics", "plainLyrics"]
+        .into_iter()
+        .map(|field| text(data, field).trim())
+        .find(|s| !s.is_empty())
+}
+
+fn lookup(track: &Track, contact: &str) -> Result<Option<String>> {
+    let mut url = url::Url::parse("https://lrclib.net/api/get")?;
+    url.query_pairs_mut()
+        .append_pair("track_name", &track.title)
+        .append_pair("artist_name", &track.artist)
+        .append_pair("duration", &track.duration.round().to_string());
+    if !track.album.is_empty() {
+        url.query_pairs_mut()
+            .append_pair("album_name", &track.album);
+    }
+    let req = crate::source::Request {
+        url: url.into(),
+        header: Some(format!(
+            "User-Agent: Rumby/{} ({contact})",
+            env!("CARGO_PKG_VERSION")
+        )),
+    };
+    let mut cmd = req.command();
+    cmd.args([
+        "--max-time",
+        "15",
+        "--max-filesize",
+        "1048576",
+        "--write-out",
+        "%{http_code}",
+    ]);
+    let mut child = req.start(cmd)?;
+    let mut bytes = vec![];
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .take(1048580)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() >= 1048580 {
+        return Err("LRCLIB: 1 MiB".into());
+    }
+    let status = child.0.wait()?;
+    let (body, code) = bytes.split_at(bytes.len().saturating_sub(3));
+    if code == b"404" {
+        return Ok(None);
+    }
+    if !status.success() || code != b"200" {
+        return Err(format!("LRCLIB · HTTP {}", String::from_utf8_lossy(code)).into());
+    }
+    Ok(matching_lyrics(track, &serde_json::from_slice(body)?).map(str::to_owned))
+}
+
+pub(super) fn lyrics(db: &Connection, key: &str, job: &Job, contact: &str) -> Result<()> {
+    validate_contact(contact)?;
+    let mut stmt = db.prepare(
+        "SELECT t.id,t.data FROM tracks t JOIN local_lyrics l USING(source,id)
+        WHERE t.source=?1 AND l.available=0 AND l.online IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([key], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut p = Progress {
+        stage: "LRCLIB".into(),
+        total: rows.len(),
+        ..Default::default()
+    };
+    let mut last: Option<Instant> = None;
+    for (id, bytes) in rows {
+        job.check()?;
+        let r: Record = serde_json::from_slice(&bytes)?;
+        let t = &r.track;
+        if matches!(t.source, TrackSource::File(_))
+            && !r.title_from_file
+            && !t.artist.is_empty()
+            && !t.title.is_empty()
+            && (1.0..=3600.0).contains(&t.duration)
+        {
+            p.detail = t.title.clone();
+            job.report(&p);
+            while last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                job.check()?;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            last = Some(Instant::now());
+            if let Some(text) = lookup(t, contact)? {
+                job.check()?;
+                p.changed += db.execute(
+                    "UPDATE local_lyrics SET online=?1 WHERE source=?2 AND id=?3
+                     AND available=0 AND online IS NULL",
+                    params![text, key, id],
+                )?;
+            }
+        }
+        p.done += 1;
+    }
+    p.stage = tr("Recherche terminée").into();
+    p.detail.clear();
+    job.report(&p);
+    Ok(())
+}
+
 pub(super) fn enrich(
     cache: &Cache,
     db: &Connection,
@@ -247,12 +340,7 @@ pub(super) fn enrich(
     job: &Job,
     contact: &str,
 ) -> Result<()> {
-    if !contact.is_ascii()
-        || contact.chars().any(|c| c.is_control() || c.is_whitespace())
-        || !(contact.contains('@') || contact.starts_with("https://"))
-    {
-        return Err(tr("Indiquez un e-mail ou une URL de contact pour MusicBrainz.").into());
-    }
+    validate_contact(contact)?;
     let rows = records(db, key)?;
     let mut p = Progress {
         stage: tr("Recherche en ligne").into(),
@@ -266,6 +354,9 @@ pub(super) fn enrich(
         p.detail = r.track.title.clone();
         job.report(&p);
         let mut changed = false;
+        if !matches!(r.track.source, TrackSource::File(_)) {
+            continue;
+        }
         if (r.track.album.is_empty()
             || r.track.artist.is_empty()
             || r.title_from_file
@@ -330,6 +421,21 @@ pub(super) fn enrich(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lyrics_require_a_matching_recording() {
+        let mut track = Track::local("Test.flac".into());
+        track.artist = "A".into();
+        track.duration = 90.;
+        let mut data = serde_json::json!({"artistName":"a","trackName":"test","duration":91,
+            "plainLyrics":"Test","syncedLyrics":"[00:01]Test"});
+        assert_eq!(matching_lyrics(&track, &data), Some("[00:01]Test"));
+        data["duration"] = 120.into();
+        assert_eq!(matching_lyrics(&track, &data), None);
+        data["duration"] = 90.into();
+        data["artistName"] = "B".into();
+        assert_eq!(matching_lyrics(&track, &data), None);
+    }
+
     #[test]
     fn only_completes_matching_metadata() {
         let mut r = Record {

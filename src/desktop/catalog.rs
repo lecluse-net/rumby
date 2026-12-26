@@ -609,6 +609,11 @@ impl Cache {
                 source TEXT NOT NULL, id BLOB NOT NULL, stamp TEXT NOT NULL,
                 data BLOB NOT NULL, PRIMARY KEY (source,id)
              );
+             CREATE TABLE IF NOT EXISTS local_lyrics (
+                source TEXT NOT NULL, id BLOB NOT NULL, audio TEXT NOT NULL,
+                stamp TEXT NOT NULL, available INTEGER NOT NULL, online TEXT,
+                PRIMARY KEY (source,id)
+             );
              CREATE TABLE IF NOT EXISTS snapshot (
                 id INTEGER PRIMARY KEY CHECK (id = 1), data BLOB NOT NULL
              );
