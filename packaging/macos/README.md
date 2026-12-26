@@ -1,30 +1,32 @@
-# Rumby pour Mac
+# Rumby on macOS
 
-Le DMG universel de Rumby 1.0.3 contient une application pour Intel et Apple Silicon à partir de macOS 12. Ouvre le DMG, glisse Rumby dans Applications et installe FFmpeg et FFprobe avec `brew install ffmpeg`. La séparation vocale nécessite également ONNX Runtime. L’application est signée localement et sans notarisation Apple. La lecture audio et l’ouverture de la fenêtre restent à valider sur un Mac.
+[Build overview](../README.md) · [User guide](../../docs/README.md)
 
-## Créer le DMG
+The 1.0.3 universal disk image targets Intel and Apple Silicon on macOS 12 or later. Drag Rumby into Applications and install FFmpeg and FFprobe with `brew install ffmpeg`. Instrumental playback also needs ONNX Runtime. The app is signed ad hoc and has no Apple notarization. Window behavior and audio playback still need validation on Mac hardware.
 
-1. Sur le Mac, installer les [outils de développement Apple](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) avec `xcode-select --install`, puis [Rust stable](https://rustup.rs/).
-2. Installer FFmpeg et FFprobe, par exemple avec `brew install ffmpeg`. Prévoir une sortie audio connectée pour le test de lecture.
-3. Ouvrir le dossier du dépôt Rumby dans Terminal et lancer la commande suivante.
+## Build a disk image
 
-```bash
+Install [Apple’s command line tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) with `xcode-select --install`, then install [stable Rust](https://rustup.rs/). Install FFmpeg and connect an audio output for the playback check. From the repository root, run the following command.
+
+```sh
 bash packaging/macos/build.command
 ```
 
-Le script compile pour l’architecture du Mac, crée l’icône, signe localement Rumby.app et vérifie la signature. Il fait analyser puis lire une piste silencieuse au lecteur. Il place ensuite le DMG dans `dist` avec une empreinte SHA-256. Ouvrir le DMG et glisser Rumby vers Applications. La cible minimale de compilation choisie est macOS 12.
+The script builds for the host architecture, creates the icon, signs the app, verifies the signature, and runs an inspection and playback test with a short silent track. It places the architecture-specific DMG and SHA-256 digest in `dist/`. The deployment target is macOS 12.
 
-Par défaut, le Mac de destination doit lui aussi avoir FFmpeg et FFprobe. Rumby recherche les outils dans l’application puis dans les emplacements Homebrew habituels. Pour les intégrer, définir `FFMPEG_DIR` sur un répertoire contenant les deux exécutables autonomes compatibles avec le Mac cible et leur fichier `LICENSE`. Vérifier les conditions de redistribution de la distribution choisie.
+| Optional variable | Purpose |
+| --- | --- |
+| `FFMPEG_DIR` | Bundle standalone `ffmpeg` and `ffprobe` binaries and their `LICENSE`. Otherwise Rumby checks the app bundle and common Homebrew paths. |
+| `ORT_DIR` | Bundle ONNX Runtime 1.22 or later from a directory containing `lib/libonnxruntime.dylib`, `LICENSE`, and `ThirdPartyNotices.txt`. |
+| `CODESIGN_IDENTITY` | Select a signing identity. Public distribution requires a separate notarization step. |
 
-La séparation instrumentale utilise ONNX Runtime 1.22 ou ultérieur. Pour l’intégrer, définir `ORT_DIR` sur le dossier extrait de la distribution pour Mac, contenant `lib/libonnxruntime.dylib`, `LICENSE` et `ThirdPartyNotices.txt`. Rumby recherche également la bibliothèque dans les dossiers Homebrew.
+Check the redistribution terms of any bundled binaries before publishing.
 
-La signature par défaut est ad hoc pour les essais locaux. Le script accepte une identité de signature via `CODESIGN_IDENTITY`. La notarisation pour distribution publique reste à effectuer séparément.
+## Test checklist
 
-## Contrôles sur Mac
+- Scan a folder containing at least two tracks. Check play, pause, resume, seeking, and transition to the next track.
+- Select a Core Audio device, then switch back to the default. Try 44.1 kHz and 48 kHz sources. The system mixer can convert rates.
+- Resize the mini player, press **F** twice, and confirm the saved width after restarting.
+- Open karaoke in a separate window and close it.
 
-- Ouvrir un dossier depuis Réglages, scanner deux morceaux et lancer la lecture. Vérifier la pause, la reprise, la recherche temporelle et le passage au titre suivant.
-- Dans les réglages audio, sélectionner une sortie Core Audio puis revenir à la sortie par défaut. Tester avec une piste en 44,1 kHz et une en 48 kHz. Le mixeur de macOS peut convertir la fréquence.
-- Passer au mini-lecteur, en modifier la largeur et utiliser F deux fois. Vérifier le retour au lecteur standard et la largeur du mini-lecteur au prochain lancement.
-- Ouvrir le karaoké et vérifier la fermeture de la fenêtre détachée.
-
-Le portage conserve les raccourcis dans l’application. Les touches multimédias globales de macOS ne sont pas encore intégrées. Les réglages sont dans `~/Library/Application Support/rumby` et les caches dans `~/Library/Caches/rumby`.
+In-app keyboard shortcuts are available. Global macOS media keys are not integrated. Settings live under `~/Library/Application Support/rumby` and cache files under `~/Library/Caches/rumby`.

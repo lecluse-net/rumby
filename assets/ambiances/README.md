@@ -1,22 +1,24 @@
-# Décors du karaoké
+# Karaoke backgrounds
 
-La cathédrale est issue de l’image originale `assets/cathedral.png`. Les 14 autres images ont été générées avec l’outil intégré imagegen. Les JPEG sans suffixe conservent les dimensions de génération de 1 672 × 941 pixels. Les versions `-4k.jpg` ont été reconstruites avec Real-ESRGAN x2plus à partir des PNG originaux, puis ajustées de 3 344 × 1 882 à 3 840 × 2 160 avec Lanczos. Les essais de génération directe avec `image_generate` ont produit des images plus petites et ne sont pas inclus.
+[Using karaoke](../../docs/karaoke.md)
 
-## Catalogues hors ligne
+The cathedral uses the original artwork in `assets/cathedral.png`. The other 14 illustrations were generated with the built-in imagegen tool. The standard JPEGs retain the original 1,672 × 941 dimensions. For the `-4k.jpg` versions, the original PNGs were upscaled to 3,344 × 1,882 with Real-ESRGAN x2plus and resized to 3,840 × 2,160 with Lanczos. Direct generation trials with `image_generate` produced smaller images and are excluded.
 
-Le fichier `genres.txt` couvre les 2 232 genres de la table `genre` de l’export public MusicBrainz du 16 décembre 2026 (`20261216-002810`, données principales sous CC0), complétés par des synonymes, traductions et mots-clés. Les associations aux ambiances sont des choix de Rumby. Les genres proches peuvent partager une scène, par exemple la makina et la techno. Les libellés génériques comme « Instrumental » et « Vocal » ont aussi une ambiance par défaut, respectivement Ambient et Soul.
+## Offline catalogs
 
-Le fichier `artists.txt` regroupe une sélection éditoriale de noms d’artistes et de variantes. Chaque nom a une seule ambiance indicative. L’identification utilise le crédit complet avant de chercher le premier artiste d’une collaboration. Le genre reconnu du morceau reste prioritaire. Les homonymes peuvent donc partager une ambiance lorsque le fichier ne précise aucun genre.
+The genre catalog, `genres.txt`, covers the 2,232 genres in the MusicBrainz public export dated December 16, 2026 (`20261216-002810`, CC0 core data), supplemented with synonyms, translations, and keywords. Rumby assigns the themes. Related genres such as makina and techno can share a scene. Generic labels also have defaults, including Ambient for instrumental and Soul for vocal.
 
-Chaque ligne suit le format `Identifiant:nom|autre nom`. Un identifiant de thème peut occuper plusieurs lignes. Les espaces, tirets, accents latins courants et différences de casse sont neutralisés pour la recherche. Les clés doivent être uniques dans chaque fichier après normalisation. Les deux fichiers sont intégrés à la compilation, sans dépendance au répertoire d’export. Le test `every_catalog_entry_resolves_to_its_declared_theme` vérifie le classement et les effectifs des deux listes.
+The artist catalog, `artists.txt`, is a curated set of artist names and aliases. Each name points to one suggested theme. Rumby tries the full artist credit before matching the first artist in a collaboration. A recognized track genre takes precedence. Artists sharing a name can therefore receive the same theme when no genre is available.
 
-## Prompts de génération
+Each line has the form `ThemeId:name|alternate name`. A theme may span several lines. Matching ignores case, spaces, hyphens, and common Latin accents. Normalized keys must be unique within each file. Both catalogs are compiled into the application. The test `every_catalog_entry_resolves_to_its_declared_theme` checks the mappings and entry counts.
 
-Chacune des 14 nouvelles illustrations utilise le texte commun suivant avec le sujet correspondant à la place de `{scene}`.
+## Generation prompts
+
+Each of the 14 new illustrations uses the following shared prompt with the corresponding description in place of `{scene}`.
 
 > Create one ultra-wide cinematic 16:9 full bleed digital matte painting, detailed realistic yet stylized concert backdrop, lush atmospheric deep shadows with rich luminous edges and dramatic depth. Symmetric wide establishing shot at audience eye height. {scene}. Keep middle third dark, spacious, quieter for overlaid song lyrics, concentrate details on both sides, floor or foreground starts two thirds down. No text or lettering, no logos, no humans, no typography or borders. High definition, 4K detail.
 
-| Fichier | Sujet |
+| File | Scene |
 | --- | --- |
 | rock.jpg | Outdoor rock festival stage at dusk nestled in a rugged mountain valley with banks of orange stadium lights, towering steel scaffolds at extreme sides, blue smoke against distant silhouette of peaks beyond an empty dark deck, open center |
 | metal.jpg | Epic heavy metal stage inside a vast black steel foundry, massive gothic ironwork, molten lava pouring down blast furnaces on both edges, red sparks and black volcanic smoky space, dramatic dark metallic floor |

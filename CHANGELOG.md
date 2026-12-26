@@ -1,0 +1,45 @@
+# Changelog
+
+Changes are grouped by Git tag. Dates are the dates of the tagged commits. The development section describes changes since the latest tag.
+
+## Unreleased
+
+### Added
+
+- Three independent **After each scan** options per local folder. Rumby can infer missing titles and artists from filenames, request missing tags and covers from MusicBrainz and Cover Art Archive, and look up missing lyrics through LRCLIB. All three default to off. Each action can also run once.
+- Local support for UTF-8 `.lrc` and `.txt` files alongside audio tracks, and for lyrics in M4A and MP4 files when FFprobe exposes the lyrics field.
+- Folder scan results that count tracks with missing lyrics or incomplete title, artist, or album information. Subsequent scans detect added, changed, and removed lyrics files.
+- An English [user guide](docs/README.md), [audio reference](docs/audio.md), [karaoke guide](docs/karaoke.md), and [MCP guide](docs/mcp.md).
+
+### Changed
+
+- Local browsing becomes available before automatic online lookups finish. A failed lookup leaves the scanned collection available. Rumby stores downloaded lyrics in the local index and prefers lyrics supplied with the track.
+- Server playback uses catalog metadata and server artwork. Rumby no longer reopens the audio stream automatically to inspect tags or extract artwork. Choose **Read lyrics embedded in the stream** in the Lyrics panel to read embedded lyrics for the current server track.
+- Plex and OpenSubsonic imports retain genre, year, and artwork references when supplied. Server artwork is cached separately for each source.
+
+## 1.0.3 — 2026-12-24
+
+- Added UTF-8 M3U import and export for the active Emby library, plus a command to copy a playlist to Emby.
+- Kept lyrics tracking active during playback.
+- Added club and festival lighting and coordinated dancers and drones with bass hits. Extended the duration of scenery and lighting sequences while keeping the timing of steps and fades.
+
+## 1.0.2 — 2026-12-22
+
+- Animated the Metal and Cinema scenes.
+- Expanded the offline genre and artist catalogs used to choose karaoke visuals.
+
+## 1.0.1 — 2026-12-21
+
+- Changed startup and manual synchronization to process one source at a time. Added progress and error reporting so a failed source can be identified while the others continue.
+
+## 1.0.0 — 2026-12-20
+
+- Brought local folders and personal media servers together in one desktop library. Added local playlists, favorites, listening history, and smart playlists.
+- Added a mini player, a separate karaoke window, and 4K karaoke artwork.
+- Added macOS packaging and Core Audio output alongside the Linux and Windows builds.
+- Included the playback buffering, Windows audio fixes, and local instrumental processing developed since the previous tag.
+
+## v0.1.2 — 2026-11-29
+
+- Added controls for arranging track columns and refined karaoke text layout.
+- This first tagged snapshot includes the desktop player, local file playback, Emby browsing, and MCP controls.

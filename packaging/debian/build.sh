@@ -14,7 +14,12 @@ install -Dm755 "$binary" "$stage/usr/bin/rumby"
 strip --strip-unneeded "$stage/usr/bin/rumby"
 install -Dm644 "$project/packaging/debian/rumby.desktop" "$stage/usr/share/applications/rumby.desktop"
 install -Dm644 "$project/assets/rumby.png" "$stage/usr/share/icons/hicolor/256x256/apps/rumby.png"
-install -Dm644 "$project/README.md" "$stage/usr/share/doc/rumby/README.md"
+# Preserve the relative links in the offline documentation.
+for doc in README.md CHANGELOG.md PLAN.md docs/{README,audio,karaoke,mcp}.md \
+    packaging/{README.md,macos/README.md,windows/FFmpeg-source.txt} skills/rumby/SKILL.md \
+    assets/rumby.png assets/ambiances/{README.md,jazz.jpg,rock.jpg,cinema.jpg}; do
+    install -Dm644 "$project/$doc" "$stage/usr/share/doc/rumby/$doc"
+done
 : "${ORT_DIR:?Indiquer le dossier ONNX Runtime Linux de la même architecture}"
 install -Dm644 "$ORT_DIR/lib/libonnxruntime.so" "$stage/usr/lib/rumby/libonnxruntime.so"
 install -Dm644 "$ORT_DIR/LICENSE" "$stage/usr/share/doc/rumby/ONNX-LICENSE.txt"
@@ -35,8 +40,8 @@ Architecture: $architecture
 Maintainer: Rumby <rumby@localhost>
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libstdc++6, libegl1, libgl1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, curl, ffmpeg, kdialog, pipewire, pipewire-bin, wireplumber
-Description: Lecteur de musique Rumby
- Lit les bibliothèques et playlists Emby ainsi que les fichiers locaux.
- Interface de bureau, sortie PipeWire et serveur MCP stdio.
+Description: Desktop music player for local folders and personal media servers
+ Browse local music, Emby, Jellyfin, Plex and OpenSubsonic libraries.
+ Includes PipeWire output, karaoke and an optional local MCP server.
 CONTROL
 dpkg-deb --root-owner-group --build "$stage" "$output/rumby_${version}_${architecture}.deb"
