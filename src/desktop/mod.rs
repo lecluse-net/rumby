@@ -29,6 +29,7 @@ mod playlist_file;
 mod preferences;
 mod session;
 mod shuffle;
+pub(crate) mod shutdown;
 pub(crate) mod sources;
 mod view;
 mod waveform;
@@ -75,6 +76,7 @@ impl SyncFailure {
 }
 
 pub fn run() -> Result<()> {
+    shutdown::init()?;
     let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!(
         "../../assets/rumby.png"
     ))?);
@@ -297,7 +299,6 @@ enum Message {
         std::result::Result<PathBuf, String>,
     ),
     PlaybackChanged,
-    Shutdown,
     #[cfg(not(target_os = "macos"))]
     MediaKey(media_keys::Action),
     Mcp(mcp::Call),
@@ -1426,7 +1427,8 @@ impl Desktop {
             session.queue.clear();
         }
         self.clear_queue_selection();
-        self.save_listening_session()
+        let _writer = session::WRITER.lock().unwrap();
+        self.listening_session().save().map(|_| ())
     }
 
     fn clear_queue_selection(&mut self) {
@@ -1910,11 +1912,11 @@ impl Desktop {
         }
     }
 
-    fn save_listening_session(&self) -> Result<()> {
+    fn listening_session(&self) -> ListeningSession {
         if let Some(pending) = &self.startup_session {
             let mut session = pending.clone();
             session.queue.extend(self.queue.iter().cloned());
-            return session.save();
+            return session;
         }
         let mut current = self.current.clone();
         if let Some(track) = &mut current {
@@ -1932,7 +1934,7 @@ impl Desktop {
             .sources
             .library_config(self.emby_account.as_deref())
             .map(sources::Config::key);
-        session.save()
+        session
     }
 
     fn play(&mut self, track: Track, ctx: &Context) {
@@ -2157,7 +2159,7 @@ impl Desktop {
                     self.sources.received_remote(version, key, result);
                 }
             }
-            Message::PlaybackChanged | Message::Shutdown => {}
+            Message::PlaybackChanged => {}
             #[cfg(not(target_os = "macos"))]
             Message::MediaKey(action) => self.handle_media_key(action, ctx),
             Message::Mcp(call) => self.handle_mcp(call, ctx),
@@ -2535,8 +2537,6 @@ impl Desktop {
 
 struct DesktopApp {
     state: Arc<Mutex<Desktop>>,
-    send: Sender<Message>,
-    worker: Option<thread::JoinHandle<()>>,
     #[cfg(windows)]
     media_keys: Option<media_keys::MediaKeys>,
 }
@@ -2557,15 +2557,17 @@ impl DesktopApp {
             preferences,
             send.clone(),
         )));
+        let checkpoint_state = state.clone();
+        thread::Builder::new()
+            .name("rumby-session".into())
+            .spawn(move || session::checkpoint(checkpoint_state))?;
         let worker_state = state.clone();
         let ctx = ctx.clone();
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("rumby-background".into())
             .spawn(move || Self::run_background(&worker_state, receive, &ctx))?;
         Ok(Self {
             state,
-            send,
-            worker: Some(worker),
             #[cfg(windows)]
             media_keys,
         })
@@ -2587,9 +2589,6 @@ impl DesktopApp {
                     Err(_) => return,
                 },
             };
-            if matches!(message, Some(Message::Shutdown)) {
-                return;
-            }
             delay = {
                 let mut desktop = state.lock().unwrap();
                 if let Some(message) = message {
@@ -2614,13 +2613,6 @@ impl DesktopApp {
         }
     }
 
-    fn stop_worker(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = self.send.send(Message::Shutdown);
-            let _ = worker.join();
-        }
-    }
-
     fn settings_window(&self, ctx: &Context) {
         if !self.state.lock().unwrap().settings_open {
             return;
@@ -2638,13 +2630,13 @@ impl DesktopApp {
     }
 }
 
-impl Drop for DesktopApp {
-    fn drop(&mut self) {
-        self.stop_worker();
-    }
-}
-
 impl eframe::App for DesktopApp {
+    fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        if shutdown::closing(input) {
+            shutdown::exit();
+        }
+    }
+
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let mut desktop = self.state.lock().unwrap();
         desktop.handle_window_input(ctx);
@@ -2655,13 +2647,7 @@ impl eframe::App for DesktopApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.stop_worker();
-        let mut desktop = self.state.lock().unwrap();
-        desktop.save_interface();
-        if let Err(error) = desktop.save_listening_session() {
-            eprintln!("Impossible d’enregistrer la session de lecture Rumby · {error}");
-        }
-        desktop.playback.stop();
+        shutdown::exit();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

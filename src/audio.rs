@@ -262,7 +262,7 @@ fn decoder(input: &MediaInput, output: &OutputFormat, start: f64, _source_rate: 
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn pipewire_stream(rate: u32, channels: u8, pcm: &str, target: Option<&str>) -> Command {
-    let mut command = Command::new("pw-play");
+    let mut command = crate::platform::command("pw-play");
     command.env("LC_ALL", "C").env_remove("EMBY_TOKEN").args([
         "--raw",
         "--verbose",

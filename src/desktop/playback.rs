@@ -234,6 +234,7 @@ impl Playback {
         #[cfg(not(windows))]
         command
             .arg("--wait-output")
+            .env("RUMBY_GUI_PLAYER", "1")
             .process_group(0)
             .stdin(Stdio::piped());
         #[cfg(windows)]
@@ -634,33 +635,41 @@ pub fn outputs() -> Result<Vec<(String, String)>> {
 pub use crate::audio::macos::outputs;
 
 #[cfg(windows)]
-struct Job(std::os::windows::io::OwnedHandle);
+pub(super) struct Job(pub(super) std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
 impl Job {
+    pub(super) fn new() -> std::io::Result<Self> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
     fn attach(child: &mut Child) -> Result<Self> {
-        use std::{
-            io::Write,
-            os::windows::io::{AsRawHandle, FromRawHandle},
-        };
+        use std::{io::Write, os::windows::io::AsRawHandle};
         use windows_sys::Win32::System::JobObjects::*;
         let result = (|| -> Result<Self> {
-            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if raw.is_null() {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if unsafe {
-                SetInformationJobObject(
-                    raw,
-                    JobObjectExtendedLimitInformation,
-                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    std::mem::size_of_val(&info) as u32,
-                )
-            } == 0
-                || unsafe { AssignProcessToJobObject(raw, child.as_raw_handle()) } == 0
+            let job = Self::new()?;
+            if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) }
+                == 0
             {
                 return Err(std::io::Error::last_os_error().into());
             }

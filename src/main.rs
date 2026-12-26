@@ -199,6 +199,8 @@ fn run() -> Result<()> {
         .as_deref()
         .and_then(|arg| arg.to_str())
     {
+        #[cfg(unix)]
+        Some("--rumby-tool-group") => return Ok(desktop::shutdown::guard_tools()?),
         Some("gui") => return desktop::run(),
         #[cfg(any(windows, target_os = "macos"))]
         None => return desktop::run(),
@@ -218,6 +220,10 @@ fn run() -> Result<()> {
     if options.wait_output {
         let mut ready = [0];
         io::stdin().read_exact(&mut ready)?;
+    }
+    #[cfg(all(feature = "desktop", unix))]
+    if options.wait_output && options.events && env::var_os("RUMBY_GUI_PLAYER").is_some() {
+        desktop::shutdown::watch_player()?;
     }
     let input = MediaInput::open(&options.source)?;
     let source = AudioFormat::probe(&input)?;

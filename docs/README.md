@@ -105,6 +105,8 @@ Choose an artist to see a discography or open an album to see its tracks. The si
 
 Right-click a track, album, artist, or playlist and choose **Add to queue**. Queued tracks play in insertion order before playback returns to the current list. Shuffle draws from the active selection. Rumby remembers the last track, playback position, queue, shuffle, and repeat choices across launches.
 
+Closing the main window stops playback and background work immediately. Rumby saves session changes in the background about once a second and updates the playback position about every five seconds. On restart, you may hear the last few seconds again or miss a queue edit made just before closing. Closing a separate karaoke, artwork or settings window keeps the player running.
+
 **Mini player** keeps playback controls above other windows. Under **Settings → Appearance**, preview a theme or choose **Cover colors**. Under **Settings → General → Interface language**, choose a language or follow the system setting. Rumby supports 20 languages and falls back to English. **Save settings** keeps your changes. **Cancel** restores the previous choices.
 
 ## Appearance
@@ -155,7 +157,7 @@ Close Rumby before copying its files. Back up the settings directory to preserve
 | Windows | `%APPDATA%\rumby` | `%LOCALAPPDATA%\rumby` |
 | macOS | `~/Library/Application Support/rumby` | `~/Library/Caches/rumby` |
 
-Local playlists live in `mixes.json`. Favorites, history, and smart playlists live in `listening.json`. The cache holds the SQLite catalog, artwork, and generated instrumental files. Back up the catalog too if you want to retain enrichment results without repeating online requests.
+Local playlists live in `mixes.json`. Favorites, history, and smart playlists live in `listening.json`. The playback session and resume position use `session.json` and `position.json`. The cache holds the SQLite catalog, artwork, and generated instrumental files. Back up the catalog too if you want to retain enrichment results without repeating online requests.
 
 ## Troubleshooting
 

@@ -1,6 +1,14 @@
 use std::process::Command;
 
 pub fn command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut command = resolve_command(program);
+    #[cfg(all(feature = "desktop", unix))]
+    crate::desktop::shutdown::tool(&mut command);
+    command
+}
+
+fn resolve_command(program: &str) -> Command {
     #[cfg(not(windows))]
     {
         #[cfg(target_os = "macos")]

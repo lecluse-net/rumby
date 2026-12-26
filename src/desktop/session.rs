@@ -1,4 +1,7 @@
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +24,14 @@ pub(super) struct ListeningSession {
     pub program: Program,
     pub history: Vec<Track>,
     pub position: f64,
+    revision: u128,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Program {
     pub mixed: bool,
-    tracks: Vec<Track>,
+    tracks: Arc<Vec<Track>>,
     pending: VecDeque<usize>,
 }
 
@@ -38,7 +42,7 @@ impl Program {
             .filter(|index| Some(*index) != selected)
             .collect();
         Self {
-            tracks,
+            tracks: Arc::new(tracks),
             pending,
             mixed: false,
         }
@@ -92,7 +96,7 @@ impl Program {
         }
         let mut indices = Vec::with_capacity(self.tracks.len());
         let mut next = 0;
-        self.tracks.retain(|track| {
+        Arc::make_mut(&mut self.tracks).retain(|track| {
             let keep = allowed(track);
             indices.push(keep.then_some(next));
             next += usize::from(keep);
@@ -106,9 +110,76 @@ impl Program {
     }
 }
 
+// Serialize snapshots off the UI thread. A change of playback position alone
+// must not rewrite a potentially very large playlist.
+pub(super) static WRITER: Mutex<()> = Mutex::new(());
+
+pub(super) fn checkpoint(state: Arc<Mutex<super::Desktop>>) {
+    let mut previous = None;
+    let mut revision = 0;
+    let mut position = 0.;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Ok(desktop) = state.lock() else { return };
+        if desktop.startup_session.is_some() && desktop.queue.is_empty() {
+            continue;
+        }
+        let mut queue = std::hash::DefaultHasher::new();
+        for track in &desktop.queue {
+            (&track.source, &track.playlist_item_id).hash(&mut queue);
+        }
+        let key = (
+            desktop.detail_version,
+            desktop.startup_session.is_some(),
+            queue.finish(),
+            desktop.history.len(),
+            desktop.program.tracks.len(),
+            desktop.program.pending.len(),
+        );
+        let now = desktop.playback.position();
+        if previous != Some(key) {
+            let session = desktop.listening_session();
+            let _writer = WRITER.lock().unwrap();
+            drop(desktop);
+            match session.save() {
+                Ok(id) => {
+                    revision = id;
+                    position = now;
+                    previous = Some(key);
+                }
+                Err(e) => eprintln!("Session de lecture Rumby · {e}"),
+            }
+        } else if (position - now).abs() >= 5. || (position != now && !desktop.playback.playing()) {
+            drop(desktop);
+            let result = config_file("position.json")
+                .and_then(|path| save_json(&path, &(revision, now), false));
+            match result {
+                Ok(()) => position = now,
+                Err(e) => eprintln!("Position de lecture Rumby · {e}"),
+            }
+        }
+    }
+}
+
 impl ListeningSession {
     pub fn load() -> Result<Self> {
-        let mut session: Self = load_json(&config_file("listening.json")?)?;
+        Self::load_from(&config_file("session.json")?)
+    }
+
+    fn load_from(path: &std::path::Path) -> Result<Self> {
+        // Older versions shared listening.json with favorites and recent plays.
+        let mut session: Self = if path.try_exists()? {
+            load_json(path)?
+        } else {
+            load_json(&path.with_file_name("listening.json"))?
+        };
+        if session.revision != 0
+            && let Ok((revision, position)) =
+                load_json::<(u128, f64)>(&path.with_file_name("position.json"))
+            && revision == session.revision
+        {
+            session.position = position;
+        }
         if session.program.is_empty() && !session.legacy_queue.is_empty() {
             session.program = Program::new(
                 std::mem::take(&mut session.legacy_queue).into(),
@@ -136,11 +207,16 @@ impl ListeningSession {
             history,
             position,
             legacy_queue: VecDeque::new(),
+            revision: 0,
         }
     }
 
-    pub fn save(&self) -> Result<()> {
-        save_json(&config_file("listening.json")?, self, false)
+    pub fn save(mut self) -> Result<u128> {
+        self.revision = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos();
+        save_json(&config_file("session.json")?, &self, false)?;
+        Ok(self.revision)
     }
 
     pub fn keep_available(&mut self, server: Option<&Server>) {
@@ -189,6 +265,33 @@ mod tests {
 
     use super::*;
     use crate::desktop::library::Item;
+
+    #[test]
+    fn session_migrates_and_ignores_stale_positions() {
+        let dir = std::env::temp_dir().join(format!("rumby-resume-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let legacy = dir.join("listening.json");
+        let path = dir.join("session.json");
+        let position = dir.join("position.json");
+        let old = ListeningSession {
+            position: 7.,
+            ..Default::default()
+        };
+        save_json(&legacy, &old, false).unwrap();
+        assert_eq!(ListeningSession::load_from(&path).unwrap().position, 7.);
+        let current = ListeningSession {
+            position: 8.,
+            revision: 123,
+            ..Default::default()
+        };
+        save_json(&path, &current, false).unwrap();
+        save_json(&position, &(122, 99.), false).unwrap();
+        assert_eq!(ListeningSession::load_from(&path).unwrap().position, 8.);
+        save_json(&position, &(123, 12.), false).unwrap();
+        assert_eq!(ListeningSession::load_from(&path).unwrap().position, 12.);
+        assert_eq!(load_json::<ListeningSession>(&legacy).unwrap().position, 7.);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn preloading_never_consumes_the_next_title() {

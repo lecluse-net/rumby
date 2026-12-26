@@ -13,6 +13,7 @@ Changes are grouped by Git tag. Dates are the dates of the tagged commits. The d
 
 ### Changed
 
+- Closing the main window stops Rumby immediately without waiting for playback, searches or scans. Rumby now saves the queue and resume point during playback, separately from favorites and listening history.
 - Karaoke dancers render at physical display resolution up to 4K. Automatic animation quality starts at High and adjusts the refresh rate under sustained load. High, Balanced and Economy are also available as fixed settings.
 - Drone flights appear more often in karaoke. The festival arches and sun now appear only during selected lighting sequences. The Disco mirror ball has curved rows of rotating mirrors and moving reflections.
 - Local browsing becomes available before automatic online lookups finish. A failed lookup leaves the scanned collection available. Rumby stores downloaded lyrics in the local index and prefers lyrics supplied with the track.

@@ -13,7 +13,7 @@ mod kde {
     use super::*;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
-    use std::process::{Command, Output};
+    use std::process::Output;
 
     fn checked(output: std::io::Result<Output>) -> Result<Option<Vec<u8>>> {
         let output = output.map_err(|err| msg!("Impossible de lancer kdialog · {err}", [err]))?;
@@ -25,7 +25,7 @@ mod kde {
     }
 
     pub fn open_audio() -> Result<Vec<PathBuf>> {
-        let output = Command::new("kdialog")
+        let output = crate::platform::command("kdialog")
             .args([
                 "--getopenfilename",
                 "",
@@ -44,7 +44,7 @@ mod kde {
     }
 
     pub fn open_playlist() -> Result<Option<PathBuf>> {
-        let output = Command::new("kdialog")
+        let output = crate::platform::command("kdialog")
             .args([
                 "--title",
                 tr("Importer un M3U…"),
@@ -67,7 +67,7 @@ mod kde {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(filename);
-        let output = Command::new("kdialog")
+        let output = crate::platform::command("kdialog")
             .args(["--title", title, "--getsavefilename"])
             .arg(initial)
             .arg(format!("*.{extension}|{extension} (*.{extension})"))
@@ -113,7 +113,7 @@ mod macos {
     }"#;
 
     fn pick(args: &[&str]) -> Result<Vec<PathBuf>> {
-        let out = std::process::Command::new("/usr/bin/osascript")
+        let out = crate::platform::command("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", PICKER])
             .args(args)
             .env_remove("EMBY_TOKEN")
