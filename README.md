@@ -23,13 +23,20 @@ For a single file, press **Ctrl+O** or drop it onto the player.
 - **Sing along.** Follow timed lyrics, prepare an instrumental track locally, or use one of 22 karaoke themes. Stage lighting and movement respond to the music.
 - **Control the player from another app.** Use system media keys on Windows and KDE, or enable the optional [local MCP server](docs/mcp.md).
 
-<p align="center">
-  <img src="assets/ambiances/jazz.jpg" width="32%" alt="Jazz club with a saxophone and warm stage lights">
-  <img src="assets/ambiances/rock.jpg" width="32%" alt="Outdoor rock stage at dusk">
-  <img src="assets/ambiances/cinema.jpg" width="32%" alt="Cinema landscape with a castle and waterfalls">
-</p>
+## See Rumby in action
 
-*Jazz, Rock, and Cinema backgrounds from Rumby’s karaoke collection.*
+Select a preview to open a **10-second video with sound**. All four clips show Rumby playing the same instrumental track with timed lyrics. The karaoke previews include flashing lights.
+
+| Library and player | Karaoke · Disco |
+| :---: | :---: |
+| [![Rumby playing a track with live meters, waveform and lyrics](docs/media/player.webp)][player] | [![Dancers and a mirror ball on the nightclub floor](docs/media/disco.webp)][disco] |
+| **Karaoke · Rock** | **Karaoke · Jazz** |
+| [![Lyrics under moving spotlights on an outdoor stage](docs/media/rock.webp)][rock] | [![Timed lyrics in a jazz club](docs/media/jazz.webp)][jazz] |
+
+[player]: https://github.com/lecluse-net/rumby/raw/refs/heads/main/docs/media/player.mp4
+[disco]: https://github.com/lecluse-net/rumby/raw/refs/heads/main/docs/media/disco.mp4
+[rock]: https://github.com/lecluse-net/rumby/raw/refs/heads/main/docs/media/rock.mp4
+[jazz]: https://github.com/lecluse-net/rumby/raw/refs/heads/main/docs/media/jazz.mp4
 
 ## Install
 

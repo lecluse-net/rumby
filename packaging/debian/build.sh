@@ -17,7 +17,7 @@ install -Dm644 "$project/assets/rumby.png" "$stage/usr/share/icons/hicolor/256x2
 # Preserve the relative links in the offline documentation.
 for doc in LICENSE README.md CHANGELOG.md PLAN.md docs/{README,audio,karaoke,mcp}.md \
     packaging/{README.md,macos/README.md,windows/FFmpeg-source.txt} skills/rumby/SKILL.md \
-    assets/rumby.png assets/ambiances/{README.md,jazz.jpg,rock.jpg,cinema.jpg}; do
+    assets/rumby.png assets/ambiances/README.md docs/media/{player,disco,rock,jazz}.webp; do
     install -Dm644 "$project/$doc" "$stage/usr/share/doc/rumby/$doc"
 done
 install -Dm644 "$project/NOTICE.txt" "$stage/usr/share/doc/rumby/copyright"
