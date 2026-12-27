@@ -24,6 +24,7 @@ use visuals::{Show, paint_stage};
 #[derive(Default)]
 pub(super) struct Karaoke {
     pub open: bool,
+    pub(super) detached: bool,
     pub(super) music: MusicTags,
     selection: ambience::Selection,
     temporary_theme: Option<Theme>,
@@ -102,8 +103,18 @@ impl Karaoke {
                     egui::ViewportCommand::Fullscreen(enable),
                 );
             }
-            Action::Close => {
-                self.open = false;
+            Action::ToggleWindow | Action::Close => {
+                if action == Action::ToggleWindow {
+                    self.detached = !self.detached;
+                } else {
+                    self.open = false;
+                    self.detached = false;
+                    self.temporary_theme = None;
+                }
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                self.centered = None;
+                self.untimed_reference = None;
+                self.cursor_deadline = None;
                 // K can close a detached stage from the main window.
                 for viewport in [egui::ViewportId::ROOT, super::windows::stage_id()] {
                     visuals::release(ctx, viewport);
@@ -111,7 +122,6 @@ impl Karaoke {
                         d.remove::<std::sync::Arc<LyricLayout>>(Id::new(("lyric-layout", viewport)))
                     });
                 }
-                self.temporary_theme = None;
                 egui::Popup::close_id(ctx, ambience_menu_id());
                 if std::mem::take(&mut self.entered_fullscreen) {
                     ctx.send_viewport_cmd_to(
@@ -132,6 +142,7 @@ enum Action {
     #[default]
     None,
     Ambience(Option<Theme>),
+    ToggleWindow,
     Fullscreen,
     Close,
 }
@@ -196,7 +207,7 @@ impl Desktop {
         // The player strip normally consumes the audio feed. A fullscreen
         // stage skips that strip and a detached stage has its own frame clock.
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        if fullscreen || self.interface.karaoke.detached {
+        if fullscreen || self.karaoke.detached {
             self.playback.meters.refresh(ctx);
         }
         let levels = self.playback.meters.levels();
@@ -494,6 +505,20 @@ fn header(
                     IconButtonStyle::Plain,
                 )
                 .clicked();
+                let detached = ui.ctx().viewport_id() == super::windows::stage_id();
+                let switch_window = icon_button(
+                    ui,
+                    Icon::Detach(detached),
+                    if detached {
+                        tr("Rattacher le karaoké au lecteur")
+                    } else {
+                        tr("Détacher la fenêtre de karaoké")
+                    },
+                    true,
+                    detached,
+                    IconButtonStyle::Plain,
+                )
+                .clicked();
                 let ambience = ambience_button(ui, configured, current);
                 // Six square buttons, separator, loading indicator and seven gaps.
                 let width = 6.0 * ui.spacing().interact_size.y
@@ -513,6 +538,8 @@ fn header(
                     Action::Close
                 } else if toggle {
                     Action::Fullscreen
+                } else if switch_window {
+                    Action::ToggleWindow
                 } else {
                     ambience
                 }
@@ -726,7 +753,6 @@ mod tests {
                 quality: Quality::Balanced,
                 intensity: 72,
                 bass: 135,
-                detached: false,
                 gentle: true,
             };
             let mut karaoke = Karaoke::default();
@@ -1076,6 +1102,81 @@ mod tests {
             frame(&mut position, vec![click(end, false)]);
             assert!(position > 190.0);
         }
+    }
+
+    #[test]
+    fn window_button_left_of_fullscreen_works_in_both_viewports() {
+        let ctx = Context::default();
+        let mut karaoke = Karaoke::default();
+        karaoke.open();
+        for id in [egui::ViewportId::ROOT, super::super::windows::stage_id()] {
+            let frame = |karaoke: &mut Karaoke, events| {
+                let mut input = egui::RawInput {
+                    viewport_id: id,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720., 405.))),
+                    events,
+                    ..Default::default()
+                };
+                input.viewports.entry(id).or_default();
+                ctx.run_ui(input, |_| {
+                    let modal = test_overlay(&ctx, "Rumby", true, Stage::default(), |_| {});
+                    karaoke.handle(&ctx, modal.inner, true);
+                })
+            };
+            frame(&mut karaoke, vec![]);
+            let shown = frame(&mut karaoke, vec![]);
+            let corners = shown
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Path(p) if p.points.len() == 3 && !p.closed => Some(p.points[1]),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let pos = Rect::from_points(&corners).center()
+                - egui::vec2(38. + ctx.global_style().spacing.item_spacing.x, 0.);
+            frame(&mut karaoke, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    &mut karaoke,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            assert!(karaoke.open);
+            assert_eq!(karaoke.detached, id == egui::ViewportId::ROOT);
+        }
+    }
+
+    #[test]
+    fn switching_windows_preserves_the_theme_and_restores_player_fullscreen() {
+        let ctx = Context::default();
+        let mut karaoke = Karaoke::default();
+        karaoke.open();
+        karaoke.handle(&ctx, Action::Ambience(Some(Theme::Jazz)), false);
+        karaoke.handle(&ctx, Action::Fullscreen, false);
+        let out = ctx.run_ui(Default::default(), |_| {
+            karaoke.handle(&ctx, Action::ToggleWindow, true);
+        });
+        assert!(karaoke.open && karaoke.detached);
+        assert!(
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(false)))
+        );
+        karaoke.handle(&ctx, Action::ToggleWindow, false);
+        assert!(karaoke.open && !karaoke.detached);
+        assert_eq!(karaoke.temporary_theme, Some(Theme::Jazz));
+        karaoke.handle(&ctx, Action::ToggleWindow, false);
+        karaoke.toggle(&ctx, true);
+        karaoke.open();
+        assert!(!karaoke.detached);
+        assert_eq!(karaoke.temporary_theme, None);
     }
 
     #[test]

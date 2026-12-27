@@ -13,7 +13,7 @@ impl DesktopApp {
     pub(super) fn player_windows(&self, ctx: &Context) {
         let stage = {
             let d = self.state.lock().unwrap();
-            d.karaoke.open && d.interface.karaoke.detached
+            d.karaoke.open && d.karaoke.detached
         };
         if stage {
             ctx.show_viewport_immediate(
@@ -31,9 +31,6 @@ impl DesktopApp {
                     } else {
                         d.player_shortcuts(ctx);
                         d.show_karaoke(ctx);
-                    }
-                    if !d.karaoke.open {
-                        ctx.request_repaint_of(ViewportId::ROOT)
                     }
                 },
             );

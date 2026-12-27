@@ -476,6 +476,9 @@ impl Desktop {
             ui.disable();
             ui.set_opacity(1.0);
         }
+        if self.karaoke.open && !self.karaoke.detached && self.interface.mini_player {
+            self.set_mini_player(&ctx, false);
+        }
         if self.interface.mini_player {
             self.mini_player(ui);
             return;
@@ -483,7 +486,7 @@ impl Desktop {
         // A fullscreen stage covers the player. Avoid drawing the entire
         // library and its covers underneath it, especially on UHD displays.
         if self.karaoke.open
-            && !self.interface.karaoke.detached
+            && !self.karaoke.detached
             && self.info_page.is_none()
             && self.playlist_dialog.is_none()
             && ctx.input(|i| i.viewport().fullscreen == Some(true))
@@ -537,7 +540,7 @@ impl Desktop {
             .show_inside(ui, |ui| self.content(ui, &ctx));
 
         self.show_playlist_dialog(&ctx);
-        if !self.interface.karaoke.detached {
+        if !self.karaoke.detached {
             self.show_karaoke(&ctx);
         }
         if let Some(page) = &mut self.info_page
@@ -2075,7 +2078,7 @@ impl Desktop {
                 {
                     self.fullscreen_from_mini(ctx);
                 }
-                Key::F if self.interface.karaoke.detached && self.karaoke.open => {
+                Key::F if self.karaoke.detached && self.karaoke.open => {
                     let id = super::windows::stage_id();
                     let fullscreen = ctx.input(|i| {
                         i.raw
@@ -2088,9 +2091,6 @@ impl Desktop {
                 }
                 Key::F => self.karaoke.toggle_fullscreen(ctx),
                 Key::K => {
-                    if !self.interface.karaoke.detached && self.current.is_some() {
-                        self.set_mini_player(ctx, false);
-                    }
                     self.karaoke.toggle(ctx, self.current.is_some());
                 }
                 _ => {}

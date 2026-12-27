@@ -13,6 +13,7 @@ pub enum Icon {
     Shuffle,
     Repeat(bool),
     Fullscreen(bool),
+    Detach(bool),
     Playlist,
     Restore,
     Mini,
@@ -252,6 +253,22 @@ fn draw(ui: &Ui, icon: Icon, center: Pos2, color: Color32) {
         Icon::Close => {
             line((-6.0, -6.0), (6.0, 6.0));
             line((-6.0, 6.0), (6.0, -6.0));
+        }
+        Icon::Detach(detached) => {
+            paint.add(Shape::line(
+                vec![
+                    point(0., -7.),
+                    point(-9., -7.),
+                    point(-9., 9.),
+                    point(7., 9.),
+                    point(7., 0.),
+                ],
+                stroke,
+            ));
+            line((-2., 2.), (9., -9.));
+            let (tip, end) = if detached { (-2., 5.) } else { (9., 2.) };
+            line((tip, -tip), (end, -tip));
+            line((tip, -tip), (tip, -end));
         }
         Icon::Fullscreen(fullscreen) => {
             let (corner, end) = if fullscreen { (3.0, 8.0) } else { (8.0, 3.0) };

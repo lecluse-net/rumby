@@ -216,7 +216,6 @@ pub struct Settings {
     pub intensity: u8,
     pub bass: u8,
     pub gentle: bool,
-    pub detached: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -226,7 +225,6 @@ impl Default for Settings {
             intensity: 100,
             bass: 100,
             gentle: false,
-            detached: false,
         }
     }
 }
@@ -278,11 +276,6 @@ impl Settings {
 
     pub fn panel(&mut self, ui: &mut Ui, genre: &str, artist: &str) {
         settings_layout(ui, |ui| {
-            ui.checkbox(
-                &mut self.detached,
-                tr("Ouvrir le karaoké dans une fenêtre séparée"),
-            );
-            ui.add_space(10.);
             settings_card(ui, tr("Ambiance du karaoké"), |ui| {
                 self.theme_controls(ui, genre, artist)
             });
@@ -502,17 +495,17 @@ mod tests {
     }
     #[test]
     fn settings_round_trip_and_default_for_older_profiles() {
-        let restored: Settings = serde_json::from_str("{}").unwrap();
+        let restored: Settings = serde_json::from_str(r#"{"detached":true}"#).unwrap();
         assert_eq!(restored, Settings::default());
         let custom = Settings {
             mode: Mode::Fixed(Theme::Folk),
             gentle: true,
-            detached: true,
             bass: 180,
             quality: Quality::Economy,
             intensity: 72,
         };
         let saved = serde_json::to_string(&custom).unwrap();
+        assert!(!saved.contains("detached"));
         assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), custom);
     }
 

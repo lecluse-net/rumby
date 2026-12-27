@@ -20,9 +20,11 @@ Timed local lyrics take priority over plain text. When timing is equivalent, emb
 
 ## Sing on a second screen
 
-1. Under **Settings → Karaoke**, enable **Open karaoke in a separate window** and save.
-2. Play a track and press **K**. Move the karaoke window to the second screen and press **F** to fill it.
-3. Keep the queue on the main screen. In karaoke, click the waveform or drag the position control between the meters to seek. Press **Esc** to close karaoke.
+1. Play a track and press **K**. Click **Detach karaoke window** just to the left of the full-screen button.
+2. Move the karaoke window to the second screen and press **F** to fill it. You can still manage the queue on the main screen.
+3. Click **Reattach karaoke to player** in the same spot to bring the lyrics back without interrupting playback. **Esc** closes karaoke. It opens inside the player next time.
+
+Click the waveform or drag the position control between the meters to seek.
 
 The current timed line is highlighted. Two golden lights cue the first line and returns after long breaks. For plain text, Rumby estimates scrolling from elapsed time and duration. Scroll manually to adjust the offset for the current track. Without lyrics, the center of the scene returns to full brightness.
 
