@@ -54,6 +54,10 @@ On server tracks, Rumby waits for playback to begin before downloading the origi
 
 Rumby allows 30 seconds to connect and tolerates about two minutes without incoming audio data before trying to reconnect. If the buffer runs dry, Rumby rebuilds the initial reserve before resuming to reduce repeated dropouts. Resuming at the next byte requires a server that supports HTTP byte ranges. Direct access to the original file also helps with seeking, especially for M4A files whose index is at the end.
 
+## Music servers
+
+To connect Emby, Jellyfin, Plex, Navidrome or OpenSubsonic, open **Settings → Music sources → + Add source** in Rumby. Select your server type, enter the connection details and save. [See the settings for each server](README.md#music-servers).
+
 ## Linux command line
 
 The examples use a terminal inside a running PipeWire session. From the repository root, inspect a local track before opening a playback stream.
@@ -65,7 +69,7 @@ cargo run --locked -- file "/path/to/track.flac" --start 30
 cargo run --locked -- file "/path/to/track.flac" --rate 192000
 ```
 
-With a packaged executable, replace `cargo run --locked --` with `rumby`. The two direct CLI sources are `file` and `emby`. Configure Jellyfin, Plex, and OpenSubsonic in the desktop app.
+With a packaged executable, replace `cargo run --locked --` with `rumby`.
 
 | Option | Effect |
 | --- | --- |
@@ -79,17 +83,3 @@ With a packaged executable, replace `cargo run --locked --` with `rumby`. The tw
 Without a fixed rate the Linux CLI uses 16-bit integer PCM for sources up to 16 bits and a 32-bit container for higher or unspecified depths. A fixed rate uses 32-bit integer PCM. By default the player asks PipeWire to avoid resampling its stream. In shared mode it requests resampling quality 14.
 
 During playback, run `pw-top` in another terminal. Compare the stream and graph rates with the device parameters in the applicable `/proc/asound/card*/pcm*p/sub*/hw_params` file. If another application holds the graph at a different rate, stop that application or try shared mode.
-
-## Emby from Bash
-
-Use the API base address, including the server’s base path if needed. Replace the sample ID with the Emby audio item ID. The prompt keeps the token out of Bash history.
-
-```bash
-export EMBY_URL='https://music.example.org/emby'
-read -rsp 'Emby token: ' EMBY_TOKEN && printf '\n'
-export EMBY_TOKEN
-cargo run --locked -- emby 12345 --inspect
-unset EMBY_TOKEN
-```
-
-The desktop reads its own saved sources. Exporting these variables does not add a server to the desktop library.
