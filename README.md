@@ -2,26 +2,42 @@
 
 # Rumby
 
-**A desktop music player for your own collection.** Point Rumby at a folder, choose an audio output, and start listening. Local playback works offline without an account or a media server.
+**A native hi-fi music player built in Rust for large personal libraries.**
 
-If your collection spans several machines, bring local folders, Emby, Jellyfin, Plex, and Navidrome or OpenSubsonic into one library. Build a queue across sources, follow the lyrics, or move karaoke to a second screen.
+Play a live album without gaps. Switch from a CD rip to a 24-bit studio recording at its original sample rate. With a compatible ASIO driver on Windows, Rumby supports **bit-perfect PCM playback**.
 
-[Download Rumby](https://github.com/lecluse-net/rumby/releases/latest) · [User guide](docs/README.md) · [Audio and command line](docs/audio.md) · [Karaoke](docs/karaoke.md) · [Changelog](CHANGELOG.md) · [Build packages](packaging/README.md)
+Browse local folders and music servers together, queue tracks across sources, or turn a second screen into a karaoke stage. Local playback works offline without an account.
 
-## Play your first album
+**[Download Rumby](https://github.com/lecluse-net/rumby/releases/latest)** · [Audio setup](docs/audio.md) · [Watch the demos](#see-rumby-in-action) · [User guide](docs/README.md) · [Changelog](CHANGELOG.md)
 
-1. Open **Settings → Music sources → + Add source → Local folder**. On a fresh installation, Rumby opens the sources page for you.
-2. Name the source, choose your music directory, and click **Save sources and scan**. Subfolders are included.
-3. Open **Library → Albums**, select an album, and double-click a track. Press **Space** to pause or **K** to open karaoke.
+## From the recording to your DAC
 
-For a single file, press **Ctrl+O** or drop it onto the player.
+Choose **Source sample rate** to play a 16-bit / 44.1 kHz FLAC followed by a 24-bit / 96 kHz recording without resampling either track in Rumby. Your device needs to support both rates. Rumby carries 24-bit samples in a 32-bit PCM container, preserving all 24 bits.
 
-## What you can do
+> **Bit-perfect PCM on Windows**
+>
+> In **Settings → General → Audio output**, choose **ASIO**, select your interface’s 64-bit driver and set **Bit-perfect PCM · source sample rate**. Leave ReplayGain and the equalizer off under **Playback**. Rumby checks the driver’s actual rate and each channel’s precision. If a 24-bit track meets a 16-bit output, Rumby stops and explains the mismatch. [Check the signal path to your DAC](docs/audio.md#bit-perfect-pcm).
 
-- **Browse by artist, album, genre, or year.** Combine favorites and listening history with smart playlist rules. Queue an album and return to the original list when it ends.
-- **Choose how audio reaches your device.** Use the source sample rate or set a fixed output rate. Gapless playback, ReplayGain, a ten-band equalizer, and a live waveform are built in.
-- **Sing along.** Follow timed lyrics, prepare an instrumental track locally, or use one of 22 karaoke themes. Stage lighting and movement respond to the music.
-- **Control the player from another app.** Use system media keys on Windows and KDE, or enable the optional [local MCP server](docs/mcp.md).
+- **Gapless playback** is on by default. Rumby prepares the next track in advance and keeps one continuous PCM stream for compatible tracks. A rate change can require reopening the device.
+- **High-quality resampling** lets you keep your DAC at a fixed rate up to 192 kHz. Rumby bypasses conversion when rates match. Otherwise it uses double precision, 4 dB of headroom and, when available, SoXR at 33-bit precision.
+- **Optional sound controls** include album or track ReplayGain and a ten-band equalizer from 31 Hz to 16 kHz. Both start disabled.
+
+[Compare ASIO, WASAPI exclusive and shared, PipeWire and Core Audio](docs/audio.md#choose-an-output)
+
+## Built for large music libraries
+
+Keep your CD rips on a local drive and your high-resolution albums on a NAS. Rumby combines local folders, [Emby, Jellyfin, Plex, Navidrome and OpenSubsonic](docs/README.md#music-servers) in a single library, queue and set of local playlists.
+
+- **Start browsing while servers sync.** Rumby keeps a local SQLite catalog with cached artwork and track details. If one server is offline, the others can still update.
+- **Add an album without reanalyzing the collection.** Folder scans check for changes and reuse metadata for unchanged files. Optional [artwork, tag and lyrics lookups](docs/README.md#after-each-scan) update the index without rewriting your music files.
+- **Scroll long lists and find a specific edition.** The native Rust interface uses egui to draw just the visible rows of the track list and queue. Filter by artist, album, genre or year, then use **Quality** to isolate, for example, 24-bit / 96 kHz FLACs.
+- **Build [smart playlists](docs/README.md#playlists)** from favorites, genres and listening history. Rumby remembers your queue and playback position between sessions.
+
+## Beyond the listening room
+
+- **[Karaoke on a second screen](docs/karaoke.md#sing-on-a-second-screen).** Keep the queue on your desktop while timed lyrics, lights and dancers follow the music. Choose from 22 themes with animations that scale up to 4K.
+- **[Local vocal separation](docs/karaoke.md#instrumental-playback).** Rumby can prepare a FLAC backing track on your CPU while the original plays. After the initial model download, processing runs locally.
+- **Playback controls.** Use the always-on-top mini player, media keys on Windows and KDE, or the optional [local MCP server](docs/mcp.md).
 
 ## See Rumby in action
 
@@ -49,6 +65,14 @@ Choose your installer from [Rumby 1.1.1 on GitHub](https://github.com/lecluse-ne
 | macOS 12 or later, Intel and Apple Silicon | `Rumby-1.1.1-macos-universal.dmg` | Core Audio |
 
 See the [installation notes](docs/README.md#installation) for dependencies, signing status, and macOS testing limits.
+
+## Play your first album
+
+1. Open **Settings → Music sources → + Add source → Local folder**. On a fresh installation, Rumby opens the sources page for you.
+2. Name the source, choose your music directory, and click **Save sources and scan**. Subfolders are included.
+3. Open **Library → Albums**, select an album, and double-click a track. Press **Space** to pause or **K** to open karaoke.
+
+For a single file, press **Ctrl+O** or drop it onto the player.
 
 ## What’s new in 1.1.1
 

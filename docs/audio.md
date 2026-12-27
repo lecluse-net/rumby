@@ -16,6 +16,22 @@ Open **Settings → General → Audio output**. Select a device and sample rate,
 
 On Windows the desktop defaults to WASAPI exclusive with automatic device maximum. Rumby tests common rates and those the device advertises for the channel count. It prefers 32-bit integer PCM, then 24-bit. It adds triangular dither when reducing integer precision.
 
+## Bit-perfect PCM
+
+Bit-perfect playback means that the PCM samples reaching a given point in the audio path match the decoded source samples. A wider container can carry the same values. For example, a 24-bit sample fits in a 32-bit word with eight padding bits.
+
+1. **Start with a known lossless file.** Try a local 24-bit / 96 kHz FLAC. If you use a music server, make sure it sends the original file without transcoding.
+2. **Turn off processing.** Under **Settings → General → Playback**, disable ReplayGain and the equalizer. Use the original track, with instrumental mode off. Disable any driver effects and keep digital gain at unity along the path you want to check.
+3. **Choose the output** under **Settings → General → Audio output** and save. Use the settings below for your platform.
+4. **Check the result.** A DAC showing 96 kHz confirms the rate it receives. To verify the samples themselves, capture the digital output at a known point, align it with the decoded source, account for padding bits and compare the sample values channel by channel.
+
+| Output | How to follow the recording |
+| --- | --- |
+| Windows · ASIO | Select **Bit-perfect PCM · source sample rate**. Rumby checks the driver’s actual rate and each channel’s precision. This mode accepts integer PCM up to 32 bits and rejects floating-point PCM sources. |
+| Windows · WASAPI exclusive | Select **Source sample rate**. The default automatic maximum can resample lower-rate tracks. Check the device format because reducing precision introduces dither. |
+| Linux · PipeWire | Change the desktop default of 192 kHz to **Source sample rate** and leave **Allow PipeWire resampling** unchecked. [Compare the stream, graph and hardware rates](#linux-command-line). |
+| macOS · Core Audio | **Source sample rate** is the default. Check the device rate in Audio MIDI Setup. The system mixer can still convert the signal. |
+
 ## Sample rates and processing
 
 **Source sample rate** requests the track’s rate. For example, a 44.1 kHz file followed by a 96 kHz file can require reopening the device. ASIO’s **Bit-perfect PCM · source sample rate** requires a compatible driver format and reports a failure if the driver cannot preserve the source precision.
@@ -28,7 +44,7 @@ Open **Settings → General → Playback** to adjust how Rumby handles transitio
 - **ReplayGain** uses track or album gain when present. Tracks without gain information retain their level.
 - **Equalizer** offers ten bands from 31 Hz to 16 kHz, ±12 dB per band, and four presets. Positive boosts also lower the overall level to limit clipping.
 
-ReplayGain and the equalizer start disabled. Leave them off when checking sample preservation. Matching sample rates alone do not prove bit-perfect output. A hardware claim requires comparing PCM samples at an identified digital capture point.
+ReplayGain and the equalizer start disabled. Leave them off for [bit-perfect playback](#bit-perfect-pcm).
 
 ## Buffering and transitions
 
