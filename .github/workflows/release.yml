@@ -1,0 +1,128 @@
+name: Release Rumby
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  debian:
+    runs-on: ubuntu-latest
+    container: debian:13-slim
+    steps:
+      - name: Install build tools
+        run: |
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config
+          curl -fsSL --retry 3 https://sh.rustup.rs -o "$TMPDIR/rustup-init.sh"
+          sh "$TMPDIR/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and verify Debian package
+        run: |
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          test "$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)" = "$GITHUB_REF_NAME"
+          curl -fLsS --retry 3 https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz -o "$TMPDIR/ort.tgz"
+          echo "8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3  $TMPDIR/ort.tgz" | sha256sum -c -
+          tar xzf "$TMPDIR/ort.tgz" -C "$TMPDIR"
+          export ORT_DIR="$TMPDIR/onnxruntime-linux-x64-1.22.0"
+          cargo build --release --locked --features desktop
+          packaging/debian/build.sh target/release/rumby
+          dpkg-deb -I dist/*.deb
+          dpkg-deb -x dist/*.deb "$TMPDIR/package"
+          cmp LICENSE "$TMPDIR/package/usr/share/doc/rumby/LICENSE"
+          test -x "$TMPDIR/package/usr/bin/rumby"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: debian
+          path: dist/*.deb
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build Windows installer
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 nsis p7zip-full
+          rustup target add x86_64-pc-windows-gnu
+          curl -fLsS --retry 3 https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip -o "$TMPDIR/ort.zip"
+          echo "174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da  $TMPDIR/ort.zip" | sha256sum -c -
+          unzip -q "$TMPDIR/ort.zip" -d "$TMPDIR"
+          export ORT_DIR="$TMPDIR/onnxruntime-win-x64-1.22.0"
+          curl -fLsS --retry 3 https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z -o "$TMPDIR/ffmpeg.7z"
+          echo "1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16  $TMPDIR/ffmpeg.7z" | sha256sum -c -
+          7z x "$TMPDIR/ffmpeg.7z" -o"$TMPDIR"
+          packaging/windows/build.sh "$TMPDIR/ffmpeg-9.1-full_build"
+          7z t dist/*.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build universal disk image
+        run: |
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          command -v ffmpeg || brew install ffmpeg
+          UNIVERSAL=1 bash packaging/macos/build.command
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [debian, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish installers and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          version="$GITHUB_REF_NAME"
+          awk -v v="$version" '/^## / {if (found) exit; found=($2==v); next} found' CHANGELOG.md > "$TMPDIR/notes.md"
+          test -s "$TMPDIR/notes.md"
+          cd dist
+          files=("rumby_${version}-1_amd64.deb" "Rumby-$version-windows-x64-setup.exe" "Rumby-$version-macos-universal.dmg")
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Rumby $version" --notes-file "$TMPDIR/notes.md" "${files[@]}" SHA256SUMS

@@ -2,6 +2,12 @@
 
 Changes are grouped by Git tag. Dates are the dates of the tagged commits.
 
+## 1.1.1 — 2026-12-27
+
+- Detach karaoke or reattach it to the player with the button next to **Full screen**. Playback and the selected theme continue across windows. Karaoke opens inside the player each time. This replaces the separate window option in Settings.
+- [Download the Debian, Windows and universal macOS packages](https://github.com/lecluse-net/rumby/releases/tag/1.1.1) and verify them with the included `SHA256SUMS`.
+- Rumby now ships with the CeCILL 2.1 license and a notice identifying the source repository. The README includes four short videos of the player and karaoke in use.
+
 ## 1.1.0 — 2026-12-26
 
 ### Added

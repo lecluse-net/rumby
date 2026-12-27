@@ -18,6 +18,13 @@ case "$arch" in
     x86_64) target=x86_64-apple-darwin ;;
     *) echo "Architecture inconnue $arch" >&2; exit 1 ;;
 esac
+targets=("$target")
+architectures=("$arch")
+if [[ ${UNIVERSAL:-0} == 1 ]]; then
+    targets=(aarch64-apple-darwin x86_64-apple-darwin)
+    architectures=(arm64 x86_64)
+    arch=universal
+fi
 stage=$(mktemp -d "$TMPDIR/rumby-mac.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 contents="$stage/image/Rumby.app/Contents"
@@ -44,7 +51,7 @@ sign() {
     fi
 }
 embed() {
-    lipo -verify_arch "$arch" "$1"
+    lipo "$1" -verify_arch "${architectures[@]}"
     if otool -L "$1" | tail -n +2 | grep -Eq '^[[:space:]]+/(opt|usr/local|Users)/'; then
         echo "Dépendance externe dans $1" >&2
         exit 1
@@ -68,14 +75,26 @@ if [[ -n ${ORT_DIR:-} ]]; then
     cp "$ORT_DIR/ThirdPartyNotices.txt" "$resources/ONNX-ThirdPartyNotices.txt"
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --release --locked --features desktop --target "$target"
-install -m 755 "$CARGO_TARGET_DIR/$target/release/rumby" "$bin/rumby"
+executables=()
+for target in "${targets[@]}"; do
+    cargo build --release --locked --features desktop --target "$target"
+    executables+=("$CARGO_TARGET_DIR/$target/release/rumby")
+done
+if [[ $arch == universal ]]; then
+    lipo -create "${executables[@]}" -output "$bin/rumby"
+    chmod 755 "$bin/rumby"
+else
+    install -m 755 "${executables[0]}" "$bin/rumby"
+fi
+lipo "$bin/rumby" -verify_arch "${architectures[@]}"
 sign "$stage/image/Rumby.app"
 codesign --verify --deep --strict "$stage/image/Rumby.app"
 # Smoke test the signed executable, FFprobe, decoding and the default audio device.
 "${FFMPEG_DIR:-$(dirname "$(command -v ffmpeg)")}/ffmpeg" -v error -f lavfi -i anullsrc=r=44100:cl=stereo -t 0.3 "$stage/check.wav"
 "$bin/rumby" file "$stage/check.wav" --inspect
-"$bin/rumby" file "$stage/check.wav" --events
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+    "$bin/rumby" file "$stage/check.wav" --events
+fi
 ln -s /Applications "$stage/image/Applications"
 name="Rumby-$version-macos-$arch.dmg"
 hdiutil create -volname Rumby -srcfolder "$stage/image" -format UDZO "$stage/$name"

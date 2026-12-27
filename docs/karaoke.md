@@ -73,6 +73,6 @@ The initial model download can take up to an hour, including up to three retries
 
 Playback continues during preparation. Rumby switches to the generated 44.1 kHz stereo FLAC at the current position. To hear the result from the beginning, pause at the start before processing. Changing tracks cancels preparation and restores the original mode.
 
-The Debian and Windows 1.1.0 packages include ONNX Runtime. For other builds, install ONNX Runtime 1.22 or later. Set `ORT_DYLIB_PATH` to the absolute shared library path if loading fails. On Windows, check that the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
+The Debian and Windows 1.1.1 packages include ONNX Runtime. For other builds, install ONNX Runtime 1.22 or later. Set `ORT_DYLIB_PATH` to the absolute shared library path if loading fails. On Windows, check that the [Microsoft Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
 
 Rumby reuses generated files and does not automatically limit their size. To reclaim space, close the player and remove generated FLAC files from the `instrumental` subdirectory of the [cache](README.md#settings-and-cache). The originals stay intact.

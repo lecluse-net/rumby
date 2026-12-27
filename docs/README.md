@@ -1,32 +1,32 @@
 # Rumby user guide
 
-[Project home](../README.md) · [Audio](audio.md) · [Karaoke and lyrics](karaoke.md) · [MCP](mcp.md) · [Release history](../CHANGELOG.md)
+[Downloads](https://github.com/lecluse-net/rumby/releases/latest) · [Project home](../README.md) · [Audio](audio.md) · [Karaoke and lyrics](karaoke.md) · [MCP](mcp.md) · [Release history](../CHANGELOG.md)
 
-This guide covers Rumby 1.1.0. For a first listen, all you need is Rumby, a working audio output, and a folder of music.
+This guide covers Rumby 1.1.1. For a first listen, all you need is Rumby, a working audio output, and a folder of music.
 
 [Install](#installation) · [Add a folder](#local-folders) · [Choose automatic actions](#after-each-scan) · [Connect a server](#music-servers) · [Playlists](#playlists) · [Shortcuts](#keyboard-shortcuts) · [Troubleshooting](#troubleshooting)
 
 ## Installation
 
-The package names below match release 1.1.0. If you have the release files and their accompanying `SHA256SUMS`, you can check the files on Linux with `sha256sum -c SHA256SUMS` from the directory containing all three packages.
+Download the installer for your system and `SHA256SUMS` from the [Rumby 1.1.1 release page](https://github.com/lecluse-net/rumby/releases/tag/1.1.1). On Linux, run `sha256sum --check --ignore-missing SHA256SUMS` in the download folder and check that your installer is listed as `OK`.
 
 ### Debian 13
 
 From the directory containing the amd64 package, run the following command. APT resolves the declared dependencies, including PipeWire, FFmpeg, curl, WirePlumber, and KDialog.
 
 ```sh
-sudo apt install ./rumby_1.1.0-1_amd64.deb
+sudo apt install ./rumby_1.1.1-1_amd64.deb
 ```
 
 Open Rumby from the applications menu in your desktop session.
 
 ### Windows 10 and 11
 
-Run `Rumby-1.1.0-windows-x64-setup.exe` and start Rumby from the Start menu. The installer is unsigned and installs for the current account. It includes FFmpeg and FFprobe. ASIO requires a separate 64-bit driver from the audio interface manufacturer.
+Run `Rumby-1.1.1-windows-x64-setup.exe` and start Rumby from the Start menu. The installer is unsigned and installs for the current account. It includes FFmpeg and FFprobe. ASIO requires a separate 64-bit driver from the audio interface manufacturer.
 
 ### macOS 12 and later
 
-Open `Rumby-1.1.0-macos-universal.dmg` and drag Rumby into Applications. Install FFmpeg and FFprobe before playback, for example with `brew install ffmpeg`. The app uses an ad hoc signature and has no Apple notarization. The universal build targets Intel and Apple Silicon. Window and playback behavior still need verification on Mac hardware. See the [Mac test checklist](../packaging/macos/README.md).
+Open `Rumby-1.1.1-macos-universal.dmg` and drag Rumby into Applications. Install FFmpeg and FFprobe before playback, for example with `brew install ffmpeg`. The app uses an ad hoc signature and has no Apple notarization. The universal build targets Intel and Apple Silicon. Window and playback behavior still need verification on Mac hardware. See the [Mac test checklist](../packaging/macos/README.md).
 
 ## Local folders
 

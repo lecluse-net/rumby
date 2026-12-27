@@ -2,7 +2,7 @@
 
 [Build overview](../README.md) · [User guide](../../docs/README.md)
 
-The 1.1.0 universal disk image targets Intel and Apple Silicon on macOS 12 or later. Drag Rumby into Applications and install FFmpeg and FFprobe with `brew install ffmpeg`. Instrumental playback also needs ONNX Runtime. The app is signed ad hoc and has no Apple notarization. Window behavior and audio playback still need validation on Mac hardware.
+The [1.1.1 universal disk image](https://github.com/lecluse-net/rumby/releases/tag/1.1.1) targets Intel and Apple Silicon on macOS 12 or later. Drag Rumby into Applications and install FFmpeg and FFprobe with `brew install ffmpeg`. Instrumental playback also needs ONNX Runtime. The app is signed ad hoc and has no Apple notarization. Window behavior and audio playback still need validation on Mac hardware.
 
 ## Build a disk image
 
@@ -13,6 +13,8 @@ bash packaging/macos/build.command
 ```
 
 The script builds for the host architecture, creates the icon, signs the app, verifies the signature, and runs an inspection and playback test with a short silent track. It places the architecture-specific DMG and SHA-256 digest in `dist/`. The deployment target is macOS 12.
+
+For the universal release, run `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and then `UNIVERSAL=1 bash packaging/macos/build.command`. Any bundled tools must also contain both architectures. GitHub Actions checks the signature, both architectures, file inspection and the disk image. The playback test requires an audio device and runs locally.
 
 | Optional variable | Purpose |
 | --- | --- |

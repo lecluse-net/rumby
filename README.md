@@ -6,7 +6,7 @@
 
 If your collection spans several machines, bring local folders, Emby, Jellyfin, Plex, and Navidrome or OpenSubsonic into one library. Build a queue across sources, follow the lyrics, or move karaoke to a second screen.
 
-[User guide](docs/README.md) · [Audio and command line](docs/audio.md) · [Karaoke](docs/karaoke.md) · [Changelog](CHANGELOG.md) · [Build packages](packaging/README.md)
+[Download Rumby](https://github.com/lecluse-net/rumby/releases/latest) · [User guide](docs/README.md) · [Audio and command line](docs/audio.md) · [Karaoke](docs/karaoke.md) · [Changelog](CHANGELOG.md) · [Build packages](packaging/README.md)
 
 ## Play your first album
 
@@ -40,23 +40,19 @@ Select a preview to open a **10-second video with sound**. All four clips show R
 
 ## Install
 
-The latest tagged release is **1.1.0**. Choose the package for your system from the release files.
+Choose your installer from [Rumby 1.1.1 on GitHub](https://github.com/lecluse-net/rumby/releases/tag/1.1.1). The release also includes `SHA256SUMS` to verify your download.
 
 | System | Package | Audio output |
 | --- | --- | --- |
-| Debian 13, amd64 | `rumby_1.1.0-1_amd64.deb` | PipeWire |
-| Windows 10 or 11, x64 | `Rumby-1.1.0-windows-x64-setup.exe` | WASAPI shared or exclusive, ASIO |
-| macOS 12 or later, Intel and Apple Silicon | `Rumby-1.1.0-macos-universal.dmg` | Core Audio |
+| Debian 13, amd64 | `rumby_1.1.1-1_amd64.deb` | PipeWire |
+| Windows 10 or 11, x64 | `Rumby-1.1.1-windows-x64-setup.exe` | WASAPI shared or exclusive, ASIO |
+| macOS 12 or later, Intel and Apple Silicon | `Rumby-1.1.1-macos-universal.dmg` | Core Audio |
 
 See the [installation notes](docs/README.md#installation) for dependencies, signing status, and macOS testing limits.
 
-## What’s new in 1.1.0
+## What’s new in 1.1.1
 
-- [Fill gaps in a local collection](docs/README.md#after-each-scan) using filenames, online tags and covers, or lyrics. Enable each option separately for each folder.
-- [Follow lyrics](docs/karaoke.md#lyrics) from adjacent text files and supported audio tags. Server tracks use the current playback stream.
-- [Keep listening on slow connections](docs/audio.md) with a larger buffer for server tracks and automatic retries for temporary failures.
-- [Choose the animation quality](docs/karaoke.md#animation-quality) for a 4K karaoke screen or a smaller machine. Automatic mode starts at the highest quality.
-- Close the main window immediately. Rumby saves playback progress in the background.
+Use the new button immediately to the left of **Full screen** to [detach karaoke or bring it back to the player](docs/karaoke.md#sing-on-a-second-screen). Playback continues and the current theme stays active. The next karaoke session starts inside the player.
 
 [Full release notes](CHANGELOG.md)
 
