@@ -3,6 +3,8 @@ name = "rumby"
 version = "1.1.0"
 edition = "2024"
 rust-version = "1.88"
+license = "CECILL-2.1"
+repository = "https://github.com/lecluse-net/rumby"
 publish = false
 
 # Keep JPEG decoding and RGB-to-texture conversion fast in desktop debug builds.

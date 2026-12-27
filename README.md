@@ -55,9 +55,11 @@ See the [installation notes](docs/README.md#installation) for dependencies, sign
 
 ## Run from source
 
-Use a current stable Rust toolchain, FFmpeg and FFprobe. On a Linux desktop with PipeWire, OpenGL, WirePlumber, curl, and KDialog, run the launcher from the repository root.
+Use a current stable Rust toolchain, FFmpeg and FFprobe. On a Linux desktop with PipeWire, OpenGL, WirePlumber, curl, and KDialog, clone the repository and run the launcher.
 
 ```sh
+git clone https://github.com/lecluse-net/rumby.git
+cd rumby
 ./start.sh
 ```
 
@@ -69,3 +71,7 @@ The first build may take several minutes. The equivalent Cargo command is `cargo
 - [Move playlists between computers](docs/README.md#playlist-transfers) or [back up your settings](docs/README.md#settings-and-cache).
 - [Troubleshoot playback and scanning](docs/README.md#troubleshooting).
 - [Read the original design and validation plan](PLAN.md).
+
+## License
+
+Rumby is free software distributed under the [CeCILL 2.1 license](LICENSE). Articles 8 and 9 describe the limits on liability and warranty. Third-party components retain their own licenses.

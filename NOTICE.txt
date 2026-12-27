@@ -1,0 +1,16 @@
+Rumby — desktop music player
+© 2026 lecluse.net
+
+You may use, modify and redistribute Rumby under the terms of the CeCILL
+Free Software License Agreement, version 2.1, governed by French law.
+The full agreement is in the accompanying LICENSE file.
+
+Rumby comes with a limited warranty. The authors, rights holders and
+successive licensors have limited liability as described in Articles 8
+and 9. Experienced users should test Rumby in conditions that protect
+their systems and data before relying on it.
+
+Source code and version tags are available at
+https://github.com/lecluse-net/rumby
+
+Third-party components retain their own licenses.

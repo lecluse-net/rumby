@@ -24,6 +24,7 @@ contents="$stage/image/Rumby.app/Contents"
 bin="$contents/MacOS"
 resources="$contents/Resources"
 mkdir -p "$bin" "$resources" "$stage/Rumby.iconset"
+cp LICENSE NOTICE.txt "$resources/"
 sed "s/VERSION/$version/g" packaging/macos/Info.plist > "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
 for size in 16 32 128 256 512; do

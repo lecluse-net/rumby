@@ -15,11 +15,12 @@ strip --strip-unneeded "$stage/usr/bin/rumby"
 install -Dm644 "$project/packaging/debian/rumby.desktop" "$stage/usr/share/applications/rumby.desktop"
 install -Dm644 "$project/assets/rumby.png" "$stage/usr/share/icons/hicolor/256x256/apps/rumby.png"
 # Preserve the relative links in the offline documentation.
-for doc in README.md CHANGELOG.md PLAN.md docs/{README,audio,karaoke,mcp}.md \
+for doc in LICENSE README.md CHANGELOG.md PLAN.md docs/{README,audio,karaoke,mcp}.md \
     packaging/{README.md,macos/README.md,windows/FFmpeg-source.txt} skills/rumby/SKILL.md \
     assets/rumby.png assets/ambiances/{README.md,jazz.jpg,rock.jpg,cinema.jpg}; do
     install -Dm644 "$project/$doc" "$stage/usr/share/doc/rumby/$doc"
 done
+install -Dm644 "$project/NOTICE.txt" "$stage/usr/share/doc/rumby/copyright"
 : "${ORT_DIR:?Indiquer le dossier ONNX Runtime Linux de la même architecture}"
 install -Dm644 "$ORT_DIR/lib/libonnxruntime.so" "$stage/usr/lib/rumby/libonnxruntime.so"
 install -Dm644 "$ORT_DIR/LICENSE" "$stage/usr/share/doc/rumby/ONNX-LICENSE.txt"
