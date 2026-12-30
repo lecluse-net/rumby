@@ -514,6 +514,12 @@ fn read_events(
                     let level = |value: f32, knee: f32| value.max(0.) / (value.max(0.) + knee);
                     lights.bass = [bl, br].map(|v| level(v.unwrap_or(bass), 0.065));
                     lights.treble = [tl, tr].map(|v| level(v.unwrap_or(treble), 0.021));
+                    for (i, band) in lights.spectrum.iter_mut().enumerate() {
+                        // Compensate for the lower energy of upper octaves.
+                        let rms = number().unwrap_or_default();
+                        let db = 20. * rms.max(1e-6).log10() + 0.8 * i as f32;
+                        *band = ((db + 54.) / 42.).clamp(0., 1.);
+                    }
                     if feed.report_audio([left, right], lights, Instant::now()) {
                         ctx.request_repaint_of(ViewportId::ROOT);
                     }
@@ -554,7 +560,7 @@ mod tests {
         let (wake, messages) = mpsc::channel();
         read_events(
             Cursor::new(
-                b"@levels -8 -24 0.1 0.04 0.14 0 0 0.056\n@levels NaN 0\n@clock 48000 960\n",
+                b"@levels -8 -24 0.1 0.04 0.14 0 0 0.056 0 0.1 0.001\n@levels NaN 0\n@clock 48000 960\n",
             ),
             send,
             wake,
@@ -581,6 +587,9 @@ mod tests {
         assert_eq!(meters.levels(), [0.8, 0.4]);
         assert!(meters.lights.bass[0] > 0.6 && meters.lights.treble[1] > 0.6);
         assert_eq!([meters.lights.bass[1], meters.lights.treble[0]], [0.; 2]);
+        assert_eq!(meters.lights.spectrum[0], 0.);
+        assert!(meters.lights.spectrum[1] > 0.8);
+        assert_eq!(meters.lights.spectrum[2], 0.);
         assert!(meters.lights.sparkle > 0.0 && meters.lights.pulse > 0.0);
     }
 }

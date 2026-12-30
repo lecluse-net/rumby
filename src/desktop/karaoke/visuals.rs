@@ -11,6 +11,7 @@ mod floor;
 mod scenes;
 mod sets;
 mod sky;
+mod skyline;
 mod sources;
 mod spots;
 use spots::Spots;
@@ -453,12 +454,17 @@ impl Show {
         if changed {
             self.groove = Default::default();
         }
-        self.groove.advance(
-            dt,
-            speed * lights.kick_bpm.unwrap_or(bpm),
-            lights.pulse,
-            lights.bass,
-        );
+        // A regular kick on alternate beats is still aligned to the song.
+        // Keep its precise timing without halving the choreography.
+        let dance_bpm = match lights.kick_bpm {
+            Some(kick) if self.style.bpm > 0. && (2. * kick - bpm).abs() <= bpm * 0.045 => {
+                2. * kick
+            }
+            Some(kick) => kick,
+            None => bpm,
+        };
+        self.groove
+            .advance(dt, speed * dance_bpm, lights.pulse, lights.bass);
         self.motion += speed
             * dt
             * (0.45 + lights.drive * 0.85)

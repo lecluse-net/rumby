@@ -397,6 +397,7 @@ fn preview(ui: &mut Ui, settings: Settings, genre: &str, artist: &str) {
     let choice = selection.select(genre, artist, 0, settings.mode);
     let time = ui.input(|i| i.time);
     stage.lights = settings.lights(Lights {
+        spectrum: std::array::from_fn(|i| 0.5 + 0.4 * (time as f32 * 3. + i as f32 * 0.8).sin()),
         drive: 0.6,
         bpm: 116.,
         kick_bpm: None,

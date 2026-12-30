@@ -1,3 +1,4 @@
+use crate::audio::SPECTRUM_BANDS;
 use crate::desktop::i18n::tr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,11 +11,14 @@ use eframe::egui::{
 use super::appearance::{Palette, palette};
 use super::view::PLAYBACK_PADDING;
 
+const READINGS: usize = 8 + SPECTRUM_BANDS;
 const MIN_DB: f32 = -40.0;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const STALE_AFTER: Duration = Duration::from_millis(120);
 const PEAK_MAX_AGE: Duration = Duration::from_millis(64);
 const RELEASE_SECONDS: f32 = 0.06;
+// Let the Rap skyline fall by half in about 210 ms between hits.
+const SPECTRUM_RELEASE_SECONDS: f32 = 0.30;
 
 // Left, right, bass and treble share the same peak capture and frame clock.
 const RELEASE_TIMES: [f32; 8] = [
@@ -27,10 +31,11 @@ const RELEASE_TIMES: [f32; 8] = [
     0.10,
     0.10,
 ];
-type Reading = ([f32; 8], Instant);
+type Reading = ([f32; READINGS], Instant);
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Lights {
+    pub spectrum: [f32; SPECTRUM_BANDS],
     pub drive: f32,
     pub bpm: f32,
     pub kick_bpm: Option<f32>,
@@ -123,7 +128,7 @@ impl Rhythm {
 struct PendingLevels {
     lights: Lights,
     latest: Reading,
-    peaks: [(f32, Instant); 8],
+    peaks: [(f32, Instant); READINGS],
 }
 
 #[derive(Clone, Default)]
@@ -137,7 +142,8 @@ impl MeterFeed {
 
     pub fn report_audio(&self, db: [f32; 2], lights: Lights, now: Instant) -> bool {
         let [left, right] = db.map(scale);
-        let levels = [
+        let mut levels = [0.; READINGS];
+        levels[..8].copy_from_slice(&[
             left,
             right,
             lights.pulse,
@@ -146,7 +152,8 @@ impl MeterFeed {
             lights.bass[1],
             lights.treble[0],
             lights.treble[1],
-        ];
+        ]);
+        levels[8..].copy_from_slice(&lights.spectrum);
         let mut pending = self.0.lock().unwrap();
         // Request just one repaint until the UI takes this batch.
         let needs_repaint = pending.is_none();
@@ -184,6 +191,7 @@ pub(super) struct VuMeters {
 impl VuMeters {
     pub fn start(&mut self) -> MeterFeed {
         self.target = None;
+        self.lights.spectrum.fill(0.);
         let feed = MeterFeed::default();
         self.feed = Some(feed.clone());
         feed
@@ -212,15 +220,18 @@ impl VuMeters {
                 }
             })
         } else {
-            [0.0; 8]
+            [0.0; READINGS]
         };
         self.target = self
             .target
             .filter(|(_, time)| now.saturating_duration_since(*time) < STALE_AFTER);
         if self.target.is_none() {
-            self.lights = Lights::default();
+            self.lights = Lights {
+                spectrum: self.lights.spectrum,
+                ..Lights::default()
+            };
         }
-        let targets = self.target.map_or([0.0; 8], |(levels, _)| levels);
+        let targets = self.target.map_or([0.0; READINGS], |(levels, _)| levels);
         let elapsed = self
             .last_frame
             .replace(now)
@@ -241,9 +252,14 @@ impl VuMeters {
         ];
         for (((value, target), peak), seconds) in values
             .into_iter()
+            .chain(&mut self.lights.spectrum)
             .zip(targets)
             .zip(peaks)
-            .zip(RELEASE_TIMES)
+            .zip(
+                RELEASE_TIMES
+                    .into_iter()
+                    .chain(std::iter::repeat(SPECTRUM_RELEASE_SECONDS)),
+            )
         {
             let delta = *value - target;
             let level = if delta < 0.002 {
@@ -606,6 +622,30 @@ mod tests {
         for value in [meters.lights.pulse, meters.lights.sparkle] {
             assert!(value > meters.levels()[0] && value < 1.0);
         }
+    }
+
+    #[test]
+    fn skyline_rises_immediately_and_falls_slowly_even_when_reports_stop() {
+        let mut meters = VuMeters::default();
+        let feed = meters.start();
+        let start = Instant::now();
+        let mut hit = Lights::default();
+        hit.spectrum[3] = 1.;
+        feed.report_audio([0.; 2], hit, start);
+        meters.animate(start);
+        assert_eq!(meters.lights.spectrum[3], 1.);
+
+        let quiet = start + Duration::from_millis(210);
+        assert_eq!(meters.animate(quiet), Some(FRAME_INTERVAL));
+        assert!((0.48..0.52).contains(&meters.lights.spectrum[3]));
+        assert!(meters.levels()[0] < 0.05);
+
+        let next = quiet + FRAME_INTERVAL;
+        feed.report_audio([0.; 2], hit, next);
+        meters.animate(next);
+        assert_eq!(meters.lights.spectrum[3], 1.);
+        meters.start();
+        assert_eq!(meters.lights.spectrum[3], 0.);
     }
 
     #[test]

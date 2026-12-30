@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rumby · Danses en mouvement</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f5f0;color:#192b30;font:15px system-ui,sans-serif}
+header,main,nav{padding:20px 4vw}
+header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.05em}
+small{font-weight:750;letter-spacing:.14em;color:#19675d}
+p{margin-top:6px;color:#516063}
+nav,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+nav{position:sticky;top:0;background:#192b30;color:white;z-index:2;padding-block:12px}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #d6dcda;border-radius:9px;padding:9px 12px;min-width:0}
+button,select{cursor:pointer;font-weight:600}button:hover,select:hover{border-color:#177368}
+nav>*{color:#192b30}nav button:last-child{margin-left:auto}
+.primary,[aria-pressed=true]{background:#12695c;color:white;border-color:transparent}
+nav .primary{background:#a7efcf;color:#133d34}
+.warn[aria-pressed=true]{background:#9e3b24}
+main{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(410px,100%),1fr));gap:16px}
+article,dialog{background:white;border:1px solid #dce1dc;border-radius:16px;padding:12px}
+article h2{font-size:19px;display:flex;justify-content:space-between;align-items:center;margin:0 3px 10px}
+.stage{display:block;width:100%;padding:0;border:0;background:var(--sky);border-radius:10px;position:relative;cursor:zoom-in}
+.stage:after{content:'↗';position:absolute;right:10px;top:6px;font-size:20px}
+canvas{display:block;width:100%;height:auto;aspect-ratio:108/132;background:linear-gradient(transparent 94%,#192b3014 94%);border-radius:10px}
+textarea{width:100%;margin:10px 0}
+.vote button{flex:1;font-size:14px;padding:8px}
+dialog{width:min(1040px,96vw);max-height:96dvh;color:inherit;padding:18px}
+dialog::backdrop{background:#102329b8}
+dialog canvas{height:auto;max-height:48vh}
+dialog .row{justify-content:space-between}
+textarea{resize:vertical}#report textarea{height:45vh}
+[hidden]{display:none!important}
+@media(max-width:620px){nav{gap:5px}nav>*{font-size:13px;padding:7px}}
+
+.stage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0;overflow:hidden}
+.stage span{padding:7px 0;font-size:13px;font-weight:600;background:#ffffff55}
+.stage canvas{border-radius:0}
+dialog .stage{cursor:default}
+dialog .stage:after{display:none}
+.vote{margin-top:10px;gap:5px}
+.vote button{white-space:nowrap;padding-inline:3px}
+.fix[aria-pressed=true]{background:#ffd586;color:#553b09}
+article textarea{margin-bottom:0}
+@media(max-width:450px){.vote button{font-size:12px}dialog{padding:10px}dialog h2{font-size:18px}}
+.count{font-size:14px;font-variant-numeric:tabular-nums;color:#19675d;font-weight:650;margin-bottom:8px}
+.stage.tracked{grid-template-columns:repeat(4,minmax(0,1fr))}
+.tracked canvas:first-child,.tracked span:nth-child(5){background-color:#192b30;color:white}
+main:has(article:not([hidden]) .tracked){grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr))}
+@media(max-width:620px){.stage.tracked{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tracked canvas{max-height:24vh}.tracked span:nth-child(5){grid-area:2/1}.tracked span:nth-child(6){grid-area:2/2}}
+</style>
+<header><div><small>RUMBY　/　KARAOKÉ</small><h1>Danses en mouvement</h1>
+<p>4 séquences de 32 temps · 120 BPM. À gauche, les articulations détectées. Clique pour agrandir et parcourir les poses.</p></div>
+<strong id="progress"></strong></header>
+<nav>
+<button id="play" class="primary">Ⅱ　Pause</button>
+<select id="speed" aria-label="Vitesse"><option value="1">× 1</option><option value=".5">× 0,5</option><option value=".25">× 0,25</option></select>
+<select id="group" aria-label="Famille de mouvements"><option selected>Capture</option><option value="">Tout voir</option><option value="Suite">Chorégraphies</option><option>Pas</option><option>Buste</option><option>Accent</option></select>
+<select id="filter" aria-label="Filtrer les avis"><option value="all">Tous les avis</option><option value="">Sans avis</option><option>À garder</option><option>À corriger</option><option>À supprimer</option></select>
+<button id="export">Mes retours ↗</button>
+</nav>
+<main></main>
+<dialog id="focusView">
+<div class="row"><button id="prev" aria-label="Geste précédent">←</button><h2></h2><button id="next" aria-label="Geste suivant">→</button><button onclick="this.closest('dialog').close()">Fermer</button></div>
+<div class="stage"></div><div class="count"></div>
+<input id="scrub" aria-label="Position dans la danse" type="range" min="0" max="255" style="width:100%">
+<div class="row"><button id="soloPlay"></button><button id="slow">Ralenti</button><button id="frame">Image suivante</button></div>
+<div class="row vote"></div>
+<textarea placeholder="Commentaire sur ce geste…" rows="2"></textarea>
+</dialog>
+<dialog id="report"><div class="row"><h2>Mes retours</h2><button onclick="this.closest('dialog').close()">Fermer</button></div>
+<p>Copie ce bilan dans la conversation pour indiquer les gestes à retravailler.</p>
+<textarea readonly></textarea><button class="primary" id="copy">Copier le bilan</button></dialog>
+<script>
+const joints=/*JOINTS*/;
+const moves=[/*ROSTER*/];
+const $=s=>document.querySelector(s), grid=$('main'), modal=$('#focusView'), report=$('#report');
+const sources={TrackClub:'Cours · 7 min 37 à 7 min 53',TrackCross:'Cours · 6 min 30 à 6 min 46',TrackShuffle:'Festival · glissés et appuis recréés',TrackStage:'Scène · 0 à 14,5 s · appuis recréés'};
+const labels={TrackClub:'Club · pas serrés',TrackShuffle:'Shuffle de festival',TrackStage:'Danse de scène',TrackCross:'Club · déplacements',ClubStep:'Pas de club',Shuffle:'Shuffle croisé',SuiteClub:'Club',SuiteFestival:'Festival',SuiteDisco:'Disco',SuiteRock:'Rock',SuiteSway:'Tempo doux',Point:'Pointé disco',Roll:'Moulinets',StepTouch:'Pas touché',Reach:'Diagonales alternées',Jack:'Bras levé',ToeTouch:'Pointe latérale',TwoStep:'Deux pas',Pull:'Tirage alterné',Wave:'Vague',Clap:'Mains frappées',Sway:'Balancement',Skate:'Patineur',SideRock:'Bascule latérale',Gather:'Pas ramené',Bounce:'Double rebond',Shimmy:'Shimmy',DoubleTap:'Double touche',HipSway:'Déhanchement',Lift:'Bras en l’air',Pump:'Poing levé',CrossStep:'Pas croisé'};
+
+let reviews={}, current, running=true, beat=0, last=performance.now();
+const storage='rumby-choregraphies-v2';
+try{reviews=JSON.parse(localStorage.getItem(storage))||{}}catch{}
+const review=m=>reviews[m.id]||{};
+function save(m,change){
+ reviews[m.id]={...review(m),...change};
+ try{localStorage.setItem(storage,JSON.stringify(reviews))}catch{
+  $('#progress').title='Stockage indisponible. Copie tes retours avant de fermer.';
+ }
+ update();
+}
+function sync(root,m){
+ const r=review(m);
+ for(const b of root.querySelectorAll('.vote button'))b.setAttribute('aria-pressed',r.vote===b.textContent);
+ const note=root.querySelector('textarea');
+ if(note.value!==(r.note||''))note.value=r.note||'';
+}
+function update(){
+ const selected=moves.filter(m=>!$('#group').value||m.group===$('#group').value);
+ $('#progress').textContent=selected.filter(m=>review(m).vote).length+' / '+selected.length+' avis';
+ const filter=$('#filter').value,group=$('#group').value;
+ for(const m of moves){
+  m.card.hidden=(group&&group!==m.group)||(filter!=='all'&&filter!==(review(m).vote||''));
+  sync(m.card,m);
+ }
+ if(current)sync(modal,current);
+ $('#empty').hidden=moves.some(m=>!m.card.hidden);
+}
+function editor(root,who){
+ for(const [vote,style] of [['À garder','keep'],['À corriger','fix'],['À supprimer','warn']]){
+  const b=document.createElement('button');b.textContent=vote;b.className=style;
+  b.onclick=()=>{const m=who();save(m,{vote:review(m).vote===vote?'':vote})};
+  root.querySelector('.vote').append(b);
+ }
+ root.querySelector('textarea').oninput=e=>save(who(),{note:e.target.value});
+}
+function focusMove(m){
+ current=m;beat=0;$('#scrub').max=m.clips[0][1]-1;
+ modal.style.setProperty('--sky',m.sky);
+ modal.querySelector('h2').textContent=labels[m.id];
+ modal.querySelector('.stage').classList.toggle('tracked',!!joints[m.id]);
+ modal.querySelector('.stage').innerHTML=m.card.querySelector('.stage').innerHTML;
+ sync(modal,m);
+ if(!modal.open)modal.showModal();
+}
+for(const [i,m] of moves.entries()){
+ m.sky={Capture:'#cce4dd',Suite:'#d6e5f1',Pas:'#c9e6df',Buste:'#dcdaf4',Accent:'#f8d8ba'}[m.group];
+ const a=m.card=document.createElement('article');a.style.setProperty('--sky',m.sky);
+ a.innerHTML='<h2>'+labels[m.id]+'<small>'+m.group+' · '+String(i+1).padStart(2,'0')+'</small></h2>'+
+ '<button class="stage" aria-label="Agrandir '+labels[m.id]+'"><canvas></canvas><canvas></canvas><canvas></canvas>'+
+ m.clips.map(([name])=>'<span>'+name+'</span>').join('')+'</button><div class="count"></div>'+
+ '<div class="row vote"></div><textarea rows="1" placeholder="Commentaire sur ce geste…"></textarea>';
+ if(joints[m.id]){
+  const stage=a.querySelector('.stage');
+  stage.classList.add('tracked');
+  stage.insertAdjacentHTML('afterbegin','<canvas></canvas>');
+  stage.querySelector('span').insertAdjacentHTML('beforebegin','<span>Source</span>');
+ }
+ a.querySelector('.stage').onclick=()=>focusMove(m);
+ editor(a,()=>m);grid.append(a);
+}
+grid.insertAdjacentHTML('beforeend','<p id="empty">Aucun geste pour ce filtre.</p>');
+editor(modal,()=>current);
+function navigate(dir){
+ const start=moves.indexOf(current);
+ for(let i=1;i<=moves.length;i++){
+  const m=moves[(start+dir*i+moves.length)%moves.length];
+  if(!m.card.hidden){focusMove(m);return}
+ }
+ modal.close();
+}
+$('#prev').onclick=()=>navigate(-1);
+$('#next').onclick=()=>navigate(1);
+$('#group').onchange=$('#filter').onchange=update;
+$('#export').onclick=()=>{
+ report.querySelector('textarea').value=moves.filter(m=>review(m).vote||review(m).note).map(m=>{
+  const r=review(m);return labels[m.id]+' ('+m.id+') — '+[r.vote,r.note].filter(Boolean).join(' · ');
+ }).join('\n');
+ $('#copy').textContent='Copier le bilan';report.showModal();
+};
+$('#copy').onclick=async()=>{
+ const area=report.querySelector('textarea');area.select();
+ try{await navigator.clipboard.writeText(area.value);$('#copy').textContent='Copié !'}
+ catch{$('#copy').textContent=document.execCommand('copy')?'Copié !':'Utilise Ctrl+C'}
+};
+function play(value){
+ running=value;
+ $('#soloPlay').textContent=$('#play').textContent=running?'Ⅱ　Pause':'▶　Lecture';
+}
+$('#soloPlay').onclick=$('#play').onclick=()=>play(!running);
+$('#speed').onchange=()=>{$('#slow').textContent=$('#speed').value==='1'?'Ralenti':'× 1'};
+$('#slow').onclick=()=>{$('#speed').value=$('#speed').value==='1'?'.5':'1';$('#speed').onchange()};
+$('#scrub').oninput=e=>{play(false);beat=Number(e.target.value)/8};
+$('#frame').onclick=()=>{play(false);beat+=1/8};
+function draw(canvas,clip){
+ const [,count,path]=clip;
+ const w=Math.round(canvas.clientWidth*devicePixelRatio),h=Math.round(canvas.clientHeight*devicePixelRatio);
+ if(!w||!h)return;
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+ if(!clip.data)clip.data=new Int16Array(Uint8Array.from(atob(clip[3]),c=>c.charCodeAt(0)).buffer);
+ const data=clip.data, n=data.length/count, t=beat*8%count, f=Math.floor(t),u=t-f;
+ let a=f*n,b=(f+1)%count*n;
+ const coord=()=>(data[a++]*(1-u)+data[b++]*u)/128;
+ const ctx=canvas.getContext('2d'),scale=Math.min(w/108,h/132);
+ ctx.resetTransform();ctx.clearRect(0,0,w,h);ctx.setTransform(scale,0,0,scale,w/2,h*.94);
+ ctx.beginPath();
+ for(const c of path){
+  if(c==='L')ctx.lineTo(coord(),coord());
+  else if(c==='M')ctx.moveTo(coord(),coord());
+  else if(c==='Q')ctx.quadraticCurveTo(coord(),coord(),coord(),coord());
+  else ctx.closePath();
+ }
+ ctx.fillStyle='#192b30';ctx.fill();
+}
+
+function skeleton(canvas, m){
+ const w=Math.round(canvas.clientWidth*devicePixelRatio),h=Math.round(canvas.clientHeight*devicePixelRatio);
+ if(!w||!h)return;
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+ const ctx=canvas.getContext('2d'),scale=Math.min(w/108,h/132);
+ ctx.resetTransform();ctx.clearRect(0,0,w,h);ctx.setTransform(scale,0,0,scale,w/2,h*.94);
+ const frames=joints[m.id],t=beat*4%frames.length,i=Math.floor(t),u=t-i;
+ const a=frames[i],b=frames[Math.min(i+1,frames.length-1)];
+ const p=a.map((v,k)=>(v*(1-u)+b[k]*u)/10);
+ const point=j=>[p[2*j],p[2*j+1]];
+ ctx.lineWidth=2;ctx.lineCap='round';
+ function chain(color,...indices){
+  ctx.strokeStyle=color;ctx.beginPath();
+  for(const j of indices)ctx.lineTo(...point(j));
+  ctx.stroke();
+ }
+ chain('#fff',1,2,8,7,1);
+ chain('#7ee2d0',1,3,5);chain('#ffbc8f',2,4,6);
+ const legs=m.id!=='TrackStage';
+ if(legs){chain('#7ee2d0',7,9,11);chain('#ffbc8f',8,10,12)}
+ ctx.fillStyle='#fff';
+ for(let j=0;j<(legs?13:9);j++){
+  ctx.beginPath();ctx.arc(...point(j),j===0?5:1.9,0,2*Math.PI);ctx.fill();
+ }
+}
+function trio(root,m){
+ const length=m.clips[0][1]/8, phase=Math.floor(beat%length);
+ const counter=root.querySelector('.count');
+ const title=sources[m.id]||(m.group==='Suite'?labels[m.sequence[Math.floor(phase/8)]]:m.group==='Accent'?'Sur deux pas':labels[m.id]);
+ const text='Temps '+String(phase+1).padStart(2,'0')+' / '+length+'　·　'+title;
+ if(counter.textContent!==text)counter.textContent=text;
+ const canvases=Array.from(root.querySelectorAll('canvas'));
+ if(joints[m.id])skeleton(canvases.shift(),m);
+ canvases.forEach((canvas,i)=>draw(canvas,m.clips[i]));
+}
+function tick(now){
+ if(running)beat+=Math.min(100,now-last)*.002*Number($('#speed').value);
+ last=now;
+ if(modal.open){trio(modal,current);$('#scrub').value=Math.floor(beat*8)%current.clips[0][1]}
+ else if(!report.open)for(const m of moves){
+  if(m.card.hidden)continue;
+  const r=m.card.getBoundingClientRect();
+  if(r.bottom>0&&r.top<innerHeight)trio(m.card,m);
+ }
+ requestAnimationFrame(tick);
+}
+update();play(true);requestAnimationFrame(tick);
+</script>
+</html>

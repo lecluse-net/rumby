@@ -528,6 +528,7 @@ mod tests {
                 sparkle: 0.5,
                 bass: [0.6, 0.8],
                 treble: [0.7, 0.55],
+                ..Default::default()
             },
             ..Default::default()
         };

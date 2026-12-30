@@ -2,6 +2,23 @@
 
 Changes are grouped by Git tag. Dates are the dates of the tagged commits.
 
+## 1.2.0 — 2026-12-30
+
+### Added
+
+- Six new karaoke sequences span 16 beats each. Dancers switch sides halfway through a sweeping cross-step, diagonal lunge, heel curls, crossed toe taps, running in place or a skater step. Partners can mirror the crossed taps and skater step.
+- The Rap / Hip-hop skyline reacts to 18 frequency bands. Bass lights the buildings on the left and treble lights those on the right, one floor at a time.
+
+### Changed
+
+- The crowd now draws on 30 motion studies for full-body choreography. Dancers shift their weight onto the supporting foot, then follow through with their shoulders and hands. Each character accents different beats in the bar.
+- Stronger bass brings out wider steps and more pronounced gestures. Disco points and raised arms repeat in time with the music.
+
+### Fixed
+
+- A kick drum on alternate beats no longer halves the dance tempo when Rumby knows the song tempo. Dancers also keep counting every beat above 145 BPM.
+- Feet stay planted through changes in volume. Overlapping arm contours prevent gaps at sharply bent elbows.
+
 ## 1.1.1 — 2026-12-27
 
 - Detach karaoke or reattach it to the player with the button next to **Full screen**. Playback and the selected theme continue across windows. Karaoke opens inside the player each time. This replaces the separate window option in Settings.

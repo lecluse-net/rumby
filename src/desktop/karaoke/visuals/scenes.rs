@@ -1,4 +1,4 @@
-use super::{Background, Rig, halo};
+use super::{Background, Rig, Theme, halo};
 use eframe::egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use std::f32::consts::TAU;
 
@@ -323,12 +323,24 @@ impl Rig<'_> {
                 }
             }
             City => {
-                for row in 0..2 {
-                    for i in 0..26 {
+                let rap = self.show.style.selection.main == Some(Theme::Rap);
+                // The illustrated city already has meters on its own facades.
+                if rap && self.show.style.image().is_some() {
+                    return;
+                }
+                // Keep one facade per column so the levels remain readable.
+                let columns = if rap { self.lights.spectrum.len() } else { 26 };
+                for row in 0..if rap { 1 } else { 2 } {
+                    for i in 0..columns {
                         let seed = (i + row * 26) as f32 * 2.399963;
                         let h =
                             0.11 + (0.19 + 0.16 * seed.sin()) * (if row == 0 { 1.8 } else { 0.95 });
-                        let base = center + size * vec2(i as f32 / 25. - 0.5, 0.47);
+                        let x = if rap {
+                            (i as f32 + 0.5) / columns as f32
+                        } else {
+                            i as f32 / 25.
+                        };
+                        let base = center + size * vec2(x - 0.5, 0.47);
                         let roof = base - vec2(0., size.y * h);
                         let edge = vec2(size.x * 0.018, 0.);
                         let tint = ink(i, 0.64);
@@ -336,12 +348,21 @@ impl Rig<'_> {
                         for sign in [-1., 1.] {
                             line(mesh, roof + edge * sign, base + edge * sign, tint);
                         }
-                        for k in 1..(h * 29.) as usize {
+                        let floors = (h * 29.) as usize - 1;
+                        let on = if rap {
+                            (self.lights.spectrum[i] * floors as f32).round() as usize
+                        } else {
+                            floors
+                        };
+                        for k in (floors - on + 1)..=floors {
                             for col in -1..=1 {
                                 let p = roof
                                     + vec2(edge.x * col as f32 * 0.57, k as f32 * size.y / 29.);
-                                let glow =
-                                    (seed + col as f32 * 6.8 + 3.1 * k as f32 + beat * 0.85).cos();
+                                let glow = if rap {
+                                    1.
+                                } else {
+                                    (seed + col as f32 * 6.8 + 3.1 * k as f32 + beat * 0.85).cos()
+                                };
                                 if glow > 0. {
                                     halo(mesh, p, width * 2.6, ink(i + k, glow));
                                 }

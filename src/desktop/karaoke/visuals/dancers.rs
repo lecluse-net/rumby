@@ -3,8 +3,13 @@ use super::super::{Quality, Theme};
 use super::club::{Club, ease};
 mod cast;
 mod choreography;
+mod motion;
+#[cfg(test)]
+mod preview;
 mod roster;
 mod steps;
+#[cfg(test)]
+mod tracks;
 pub(super) use cast::Cast;
 use cast::Pair;
 use choreography::Steps;
@@ -220,6 +225,7 @@ impl Club<'_> {
                     scale,
                     person,
                     cue: cast.cue(index),
+                    repeat_reach: groove.repeat_reach,
                     seed,
                     shadow,
                     rim: shadow.lerp_to_gamma(key.lerp_to_gamma(Color32::WHITE, 0.23), rim),
@@ -263,6 +269,7 @@ struct Dancer {
     scale: f32,
     person: &'static Person,
     cue: usize,
+    repeat_reach: bool,
     seed: f32,
     shadow: Color32,
     rim: Color32,
@@ -278,6 +285,7 @@ struct Dancer {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Groove {
     motion: f32,
+    repeat_reach: bool,
     floor: cast::Floor,
     tempo: f32,
     double_tempo: bool,
@@ -298,7 +306,15 @@ impl Groove {
         if dt <= 0. || bpm <= 0. {
             return;
         }
-        // Do not race through a missed gesture after a stalled frame.
+        // Low render rates must not slow the music clock. Integrate a
+        // normal delayed frame in small steps, but skip a genuine stall.
+        if dt > 0.083 && dt <= 0.2 {
+            let slices = (dt / 0.083).ceil() as usize;
+            for _ in 0..slices {
+                self.advance(dt / slices as f32, bpm, pulse, bass);
+            }
+            return;
+        }
         let dt = dt.min(0.083);
         // Fold double-time estimates before easing the cadence, so crossing
         // the threshold never halves the step rate in a single frame.
@@ -319,7 +335,7 @@ impl Groove {
             self.kick_peak = 0.;
         }
         if (self.locked || onset) && self.since_hit < 0.22 {
-            self.kick_peak = self.kick_peak.max(ease((low - 0.18) / 0.39));
+            self.kick_peak = self.kick_peak.max(ease((low - 0.13) / 0.39));
         }
         let carry = self.kick_peak * (1. - ease((self.since_hit - 0.75) / 0.45));
         let level = ease((low - 0.18) / 0.48).max(carry);
@@ -346,6 +362,11 @@ impl Groove {
         self.motion += (step + delta) / division;
         if self.motion.floor() > beat {
             self.floor.on_beat(self.bass);
+            // Commit the entire series on the downbeat. A brief bass hit
+            // halfway through a cue must never trigger one isolated reach.
+            if self.motion.floor() % choreography::CUE == 0. {
+                self.repeat_reach = self.bass >= 0.55;
+            }
         }
         self.hit *= (-dt * 10.).exp();
         if onset {
@@ -484,6 +505,9 @@ impl Dancer {
 // Reuse outline buffers for the entire crowd.
 #[derive(Default)]
 struct Skin {
+    // The HTML gallery interpolates corresponding vertices between frames.
+    #[cfg(test)]
+    fixed_contours: bool,
     path: BezPath,
     right: Vec<(f64, f64)>,
     scale: f32,
@@ -567,6 +591,28 @@ impl Skin {
         let lower = end - joint;
         let a = upper.normalized();
         let b = lower.normalized();
+        // A tight fold viewed head-on can reverse the spline tangent
+        // and punch a hole through the elbow. Overlap two rounded ends.
+        let split = a.dot(b) < -0.5 || lower.length() < 5. || upper.length() < 5.;
+        #[cfg(test)]
+        let split = split || self.fixed_contours;
+        if split {
+            self.stroke(&[
+                (start - a * root, 0.),
+                (start, root),
+                (start + upper * 0.4, bulge),
+                (joint, hinge),
+                (joint + a * hinge, 0.),
+            ]);
+            self.stroke(&[
+                (joint - b * hinge, 0.),
+                (joint, hinge),
+                (joint + lower * 0.35, muscle),
+                (end, tip),
+                (end + b * tip, 0.),
+            ]);
+            return;
+        }
         self.stroke(&[
             (start - a * root, 0.),
             (start - a * root * 0.65, root * 0.76),
@@ -829,6 +875,7 @@ mod tests {
             scale: 1.,
             person: &ROSTER[0],
             cue: 0,
+            repeat_reach: true,
             seed: ROSTER[0].seed(),
             shadow: Color32::BLACK,
             rim: Color32::WHITE,
@@ -837,6 +884,33 @@ mod tests {
             legs: true,
             steps,
             pair: None,
+        }
+    }
+
+    #[test]
+    fn late_tempo_detection_never_rewinds_the_dance() {
+        for fps in [8, 24, 60] {
+            let mut groove = Groove::default();
+            let mut previous = 0.;
+            for bpm in [110., 164., 120.] {
+                for _ in 0..6 * fps {
+                    groove.advance(1. / fps as f32, bpm, 0., [0.; 2]);
+                    let now = groove.motion;
+                    assert!(now > previous && now - previous < 3. / fps as f32);
+                    previous = now;
+                }
+                assert!((groove.tempo - bpm).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn reaches_start_and_stop_only_on_a_cue_boundary() {
+        let mut groove = Groove::default();
+        for i in 1..=34 * 30 {
+            let level = if (120..540).contains(&i) { 1. } else { 0. };
+            groove.advance(1. / 60., 120., 0., [level; 2]);
+            assert_eq!(groove.repeat_reach, (16.0..32.0).contains(&groove.motion));
         }
     }
 
@@ -911,6 +985,17 @@ mod tests {
     }
 
     #[test]
+    fn slow_redraws_keep_up_with_playback() {
+        for fps in [8, 10, 12, 20, 30, 60] {
+            let mut groove = Groove::default();
+            for _ in 0..fps * 8 {
+                groove.advance(1. / fps as f32, 120., 0., [0.55; 2]);
+            }
+            assert!((groove.motion - 16.).abs() < 0.001, "{fps} fps");
+        }
+    }
+
+    #[test]
     fn club_tempos_keep_each_beat_and_fold_only_double_time() {
         for (bpm, rate) in [
             (84., 1.4),
@@ -931,6 +1016,27 @@ mod tests {
             let before = groove.motion;
             groove.advance(0.45, bpm, 1., [1.; 2]);
             assert!(groove.motion - before <= rate * 0.084);
+        }
+    }
+
+    #[test]
+    fn backbeats_keep_the_song_tempo() {
+        use super::super::{Lights, Show};
+        for bpm in [120., 150., 164.] {
+            let mut show = Show::default();
+            show.style.bpm = bpm;
+            for frame in 0..=600 {
+                show.advance(
+                    1,
+                    frame as f64 / 60.,
+                    [0.5; 2],
+                    Lights {
+                        kick_bpm: Some(bpm / 2.),
+                        ..Default::default()
+                    },
+                );
+            }
+            assert!((show.groove.motion - bpm / 6.).abs() < 0.01);
         }
     }
 
@@ -1080,7 +1186,7 @@ mod tests {
         for style in STYLES {
             let mut d = dancer(style);
             let mut groove = Groove::default();
-            let reference = d.pose(0., 0.);
+            let mut reference = d.pose(0., 0.);
             for frame in 0..3600 {
                 let level = if frame % 180 < 120 { 0.92 } else { 0.06 };
                 groove.advance(1. / 60., 128., 0., [level; 2]);
@@ -1088,12 +1194,16 @@ mod tests {
                 let pose = d.pose(groove.bass, 0.);
                 for side in [-1., 1.] {
                     let (_, _, ankle, shoe) = pose.leg(side);
-                    let (_, _, planted, flat) = reference.leg(side);
-                    if (ankle.y - planted.y).abs() < 0.0001 {
-                        assert!((ankle - planted).length() < 0.001);
-                        assert!((shoe - flat).length() < 0.001);
+                    let planted = reference.leg(side).2;
+                    if ankle.y >= -3.1001 && planted.y >= -3.1001 {
+                        assert!(
+                            (ankle.x - planted.x).abs() < 0.05,
+                            "{style:?}, {frame}, {ankle:?} {planted:?}"
+                        );
+                        assert!(shoe.y.abs() < 0.001);
                     }
                 }
+                reference = pose;
             }
         }
     }
@@ -1143,8 +1253,9 @@ mod tests {
                     );
                     for side in [-1., 1.] {
                         let (shoulder, elbow, wrist, _) = pose.arm(false, side);
-                        assert!(((elbow - shoulder).length() - 16.2).abs() < 0.001);
-                        assert!((9.3..14.41).contains(&(wrist - elbow).length()));
+                        // A segment pointing into the scene is foreshortened.
+                        assert!((elbow - shoulder).length() <= 16.201);
+                        assert!((0.0..14.41).contains(&(wrist - elbow).length()));
                         let old = last.arm(false, side).2;
                         let speed = (old - wrist).length() * 40.;
                         assert!(speed < 150., "{style:?}, {id}, {}, speed {speed}", d.time);

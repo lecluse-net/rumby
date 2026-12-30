@@ -2,7 +2,7 @@
 
 [Build overview](../README.md) · [User guide](../../docs/README.md)
 
-The [1.1.1 universal disk image](https://github.com/lecluse-net/rumby/releases/tag/1.1.1) targets Intel and Apple Silicon on macOS 12 or later. Drag Rumby into Applications and install FFmpeg and FFprobe with `brew install ffmpeg`. Instrumental playback also needs ONNX Runtime. The app is signed ad hoc and has no Apple notarization. Window behavior and audio playback still need validation on Mac hardware.
+The [1.2.0 universal disk image](https://github.com/lecluse-net/rumby/releases/tag/1.2.0) targets Intel and Apple Silicon on macOS 12 or later. Drag Rumby into Applications and install FFmpeg and FFprobe with `brew install ffmpeg`. Instrumental playback also needs ONNX Runtime. The app is signed ad hoc and has no Apple notarization. Window behavior and audio playback still need validation on Mac hardware.
 
 ## Build a disk image
 

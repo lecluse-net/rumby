@@ -56,13 +56,13 @@ Select a preview to open a **10-second video with sound**. All four clips show R
 
 ## Install
 
-Choose your installer from [Rumby 1.1.1 on GitHub](https://github.com/lecluse-net/rumby/releases/tag/1.1.1). The release also includes `SHA256SUMS` to verify your download.
+Choose your installer from [Rumby 1.2.0 on GitHub](https://github.com/lecluse-net/rumby/releases/tag/1.2.0). The release also includes `SHA256SUMS` to verify your download.
 
 | System | Package | Audio output |
 | --- | --- | --- |
-| Debian 13, amd64 | `rumby_1.1.1-1_amd64.deb` | PipeWire |
-| Windows 10 or 11, x64 | `Rumby-1.1.1-windows-x64-setup.exe` | WASAPI shared or exclusive, ASIO |
-| macOS 12 or later, Intel and Apple Silicon | `Rumby-1.1.1-macos-universal.dmg` | Core Audio |
+| Debian 13, amd64 | `rumby_1.2.0-1_amd64.deb` | PipeWire |
+| Windows 10 or 11, x64 | `Rumby-1.2.0-windows-x64-setup.exe` | WASAPI shared or exclusive, ASIO |
+| macOS 12 or later, Intel and Apple Silicon | `Rumby-1.2.0-macos-universal.dmg` | Core Audio |
 
 See the [installation notes](docs/README.md#installation) for dependencies, signing status, and macOS testing limits.
 
@@ -74,9 +74,9 @@ See the [installation notes](docs/README.md#installation) for dependencies, sign
 
 For a single file, press **Ctrl+O** or drop it onto the player.
 
-## What’s new in 1.1.1
+## What’s new in 1.2.0
 
-Use the new button immediately to the left of **Full screen** to [detach karaoke or bring it back to the player](docs/karaoke.md#sing-on-a-second-screen). Playback continues and the current theme stays active. The next karaoke session starts inside the player.
+The [karaoke crowd](docs/karaoke.md#how-the-visuals-follow-the-music) has six new dance sequences. Watch pairs mirror cross-steps and skater steps, then trade places. In the Rap / Hip-hop theme, the skyline lights up from bass on the left to treble on the right.
 
 [Full release notes](CHANGELOG.md)
 

@@ -1,14 +1,24 @@
+use super::SPECTRUM_BANDS;
 use std::io::{self, Write};
 
 // Per-channel RMS, ordered as left/right pairs of [bass, treble].
-pub(super) type Bands = [[f64; 2]; 2];
+pub(super) type Bands = ([[f64; 2]; 2], [f64; SPECTRUM_BANDS]);
 
-pub(super) fn levels([left, right]: [f64; 2], [[bl, tl], [br, tr]]: Bands) {
+pub(super) fn levels([left, right]: [f64; 2], ([[bl, tl], [br, tr]], spectrum): Bands) {
     // Preserve the combined bands for the existing rhythm detector.
     let rms = |l: f64, r: f64| ((l * l + r * r) * 0.5).sqrt();
     let bass = rms(bl, br);
     let treble = rms(tl, tr);
-    println!("@levels {left:.2} {right:.2} {bass:.5} {treble:.5} {bl:.5} {tl:.5} {br:.5} {tr:.5}");
+    let mut out = io::stdout().lock();
+    write!(
+        out,
+        "@levels {left:.2} {right:.2} {bass:.5} {treble:.5} {bl:.5} {tl:.5} {br:.5} {tr:.5}"
+    )
+    .unwrap();
+    for rms in spectrum {
+        write!(out, " {rms:.5}").unwrap();
+    }
+    writeln!(out).unwrap();
 }
 
 pub(super) struct MeteredSink<W, F> {
@@ -31,6 +41,7 @@ impl<W, F: FnMut([f64; 2], Bands)> MeteredSink<W, F> {
                 frames: 0,
                 squares: [0.0; 2],
                 bands: [[0.0; 2]; 2],
+                spectrum: std::array::from_fn(|i| BandPass::new(rate, i)),
                 low: [[0.5411961, 1.306563].map(|q| LowPass::new(rate, q)); 2],
                 smooth: [0.; 2],
                 treble_alpha: 1.0 - (-std::f64::consts::TAU * 4000. / f64::from(rate.max(1))).exp(),
@@ -85,6 +96,45 @@ impl LowPass {
     }
 }
 
+// Constant-Q biquads, half an octave apart. Sum channel energies after
+// filtering so panning and opposite phases cannot move or cancel a band.
+struct BandPass {
+    b: f64,
+    a1: f64,
+    a2: f64,
+    z1: [f64; 2],
+    z2: [f64; 2],
+    energy: f64,
+}
+
+impl BandPass {
+    fn new(rate: u32, index: usize) -> Self {
+        let hz = 40. * 2_f64.powf(index as f64 / 2.);
+        let normalized = hz / f64::from(rate.max(1));
+        let omega = std::f64::consts::TAU * normalized.min(0.49);
+        let alpha = omega.sin() / (2. * 2.9);
+        let norm = 1. / (1. + alpha);
+        Self {
+            b: if normalized < 0.5 { alpha * norm } else { 0. },
+            a1: -2. * omega.cos() * norm,
+            a2: (1. - alpha) * norm,
+            z1: [0.; 2],
+            z2: [0.; 2],
+            energy: 0.,
+        }
+    }
+
+    fn accumulate(&mut self, samples: [f64; 2]) {
+        for (i, sample) in samples.into_iter().enumerate() {
+            let x = self.b * sample;
+            let y = x + self.z1[i];
+            self.z1[i] = self.z2[i] - self.a1 * y;
+            self.z2[i] = -x - self.a2 * y;
+            self.energy += y * y;
+        }
+    }
+}
+
 struct PcmMeter {
     partial: Vec<u8>,
     used: usize,
@@ -93,7 +143,8 @@ struct PcmMeter {
     window: u32,
     frames: u32,
     squares: [f64; 2],
-    bands: Bands,
+    bands: [[f64; 2]; 2],
+    spectrum: [BandPass; SPECTRUM_BANDS],
     low: [[LowPass; 2]; 2],
     smooth: [f64; 2],
     treble_alpha: f64,
@@ -148,6 +199,9 @@ impl PcmMeter {
             self.bands[i][0] += bass * bass;
             self.bands[i][1] += (sample - self.smooth[i]).powi(2);
         }
+        for filter in &mut self.spectrum {
+            filter.accumulate(samples);
+        }
         self.frames += 1;
         if self.frames == self.window {
             let dbfs = self.squares.map(|square| {
@@ -157,7 +211,10 @@ impl PcmMeter {
             let bands = self
                 .bands
                 .map(|channel| channel.map(|sum| (sum / f64::from(self.frames)).sqrt()));
-            report(dbfs, bands);
+            let spectrum = self.spectrum.each_mut().map(|filter| {
+                (std::mem::take(&mut filter.energy) / (2. * f64::from(self.frames))).sqrt()
+            });
+            report(dbfs, (bands, spectrum));
             self.bands = [[0.0; 2]; 2];
             self.frames = 0;
             self.squares = [0.0; 2];
@@ -170,10 +227,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spectrum_tracks_frequency_even_in_opposite_phase() {
+        for (hz, expected) in [(40., 0), (160., 4), (640., 8), (2560., 12), (10240., 16)] {
+            let mut spectrum = [0.; SPECTRUM_BANDS];
+            let mut sink =
+                MeteredSink::new(io::sink(), 48000, 2, 2, |_, (_, bands)| spectrum = bands);
+            for i in 0..9600 {
+                let sample =
+                    ((std::f64::consts::TAU * hz * i as f64 / 48000.).sin() * 16000.) as i16;
+                sink.write_all(&sample.to_ne_bytes()).unwrap();
+                sink.write_all(&(-sample).to_ne_bytes()).unwrap();
+            }
+            assert!(spectrum[expected] > 0.25);
+            assert_eq!(
+                (0..SPECTRUM_BANDS).max_by(|&a, &b| spectrum[a].total_cmp(&spectrum[b])),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn light_bands_separate_bass_and_treble() {
         let measure = |hz: f64| {
             let mut bands = [0.0; 2];
-            let mut sink = MeteredSink::new(io::sink(), 48000, 1, 2, |_, values| {
+            let mut sink = MeteredSink::new(io::sink(), 48000, 1, 2, |_, (values, _)| {
                 assert_eq!(values[0], values[1]);
                 bands = values[0]
             });
@@ -193,7 +270,7 @@ mod tests {
     fn loud_treble_attacks_stay_below_the_bass_trigger() {
         for rate in [44_100, 48_000, 96_000] {
             let mut windows = Vec::new();
-            let mut sink = MeteredSink::new(io::sink(), rate, 2, 2, |_, v| windows.push(v));
+            let mut sink = MeteredSink::new(io::sink(), rate, 2, 2, |_, (v, _)| windows.push(v));
             for i in 0..rate / 5 {
                 let t = f64::from(i) / f64::from(rate);
                 let phase = std::f64::consts::TAU * t;
@@ -220,7 +297,7 @@ mod tests {
     #[test]
     fn simultaneous_low_left_and_high_right_remain_separate() {
         let mut bands = [[0.; 2]; 2];
-        let mut sink = MeteredSink::new(io::sink(), 48000, 2, 2, |_, v| bands = v);
+        let mut sink = MeteredSink::new(io::sink(), 48000, 2, 2, |_, (v, _)| bands = v);
         for i in 0..4800 {
             for hz in [60., 8000.] {
                 let angle = std::f64::consts::TAU * hz * i as f64 / 48000.;

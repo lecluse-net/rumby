@@ -25,6 +25,7 @@ mod sequence;
 #[cfg(feature = "desktop")]
 pub(crate) use effects::{BANDS, Effects, Gain};
 mod meter;
+pub(crate) const SPECTRUM_BANDS: usize = 18;
 #[cfg(any(windows, test))]
 mod quantize;
 #[cfg(any(windows, test))]

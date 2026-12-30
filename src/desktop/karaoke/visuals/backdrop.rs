@@ -1,4 +1,4 @@
-use super::{Stage, Theme, artwork_gain, atmosphere, sources};
+use super::{Stage, Theme, artwork_gain, atmosphere, skyline, sources};
 use eframe::egui::{self, Color32, Mesh, Rect, Shape, TextureHandle, Ui, epaint::Vertex};
 
 #[derive(Clone)]
@@ -7,6 +7,7 @@ struct Slide {
     uhd: bool,
     texture: Option<TextureHandle>,
     sky: Option<TextureHandle>,
+    windows: Option<TextureHandle>,
     since: f64,
 }
 
@@ -37,6 +38,7 @@ fn texture(ui: &Ui, theme: Theme, uhd: bool) -> Option<Slide> {
                 uhd,
                 texture: None,
                 sky: None,
+                windows: None,
                 since: 0.,
             },
         )
@@ -61,6 +63,13 @@ fn texture(ui: &Ui, theme: Theme, uhd: bool) -> Option<Slide> {
         if theme == Theme::Chanson {
             atmosphere::separate_beacon(&mut rgb);
         }
+        let windows = (theme == Theme::Rap).then(|| {
+            ctx.load_texture(
+                "Rap windows",
+                skyline::mask(&rgb),
+                egui::TextureOptions::LINEAR,
+            )
+        });
         let sky = (theme == Theme::Chanson).then(|| {
             ctx.load_texture(
                 "Paris sky",
@@ -83,6 +92,7 @@ fn texture(ui: &Ui, theme: Theme, uhd: bool) -> Option<Slide> {
                         uhd,
                         texture: Some(texture),
                         sky,
+                        windows,
                         since,
                     },
                 );
@@ -145,6 +155,9 @@ pub(super) fn paint(ui: &Ui, bounds: Rect, theme: Theme, stage: &Stage) {
     let glow = sources::illuminate(&mut mesh, rect, theme, stage, bounds, fade);
     let painter = ui.painter_at(bounds);
     painter.add(Shape::mesh(mesh));
+    if let Some(windows) = slide.windows {
+        painter.add(Shape::mesh(skyline::unlit(windows.id(), rect, stage, fade)));
+    }
     atmosphere::smoke(ui, theme, rect, bounds, stage, fade);
     if theme == Theme::Metal {
         atmosphere::metal::paint(ui, rect, bounds, stage, fade, true);
