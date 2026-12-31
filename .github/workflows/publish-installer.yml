@@ -1,0 +1,77 @@
+name: Publish Rumby installer
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      platform:
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Serialize changes to the same release, including retries from other runs.
+    concurrency:
+      group: rumby-release-${{ inputs.version }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ inputs.version }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.platform }}
+          path: dist
+      - name: Publish installer and refresh checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          version: ${{ inputs.version }}
+          platform: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          export TMPDIR="$HOME/.codex/tmp/assistant"
+          mkdir -p "$TMPDIR"
+          case "$platform" in
+            debian) file="rumby_${version}-1_amd64.deb" ;;
+            windows) file="Rumby-$version-windows-x64-setup.exe" ;;
+            macos) file="Rumby-$version-macos-universal.dmg" ;;
+            *) exit 1 ;;
+          esac
+          cd dist
+          test -s "$file"
+          if ! gh release view "$version" >/dev/null; then
+            awk -v v="$version" '/^## / {if (found) exit; found=($2==v); next} found' ../CHANGELOG.md > "$TMPDIR/notes.md"
+            test -s "$TMPDIR/notes.md"
+            sha256sum "$file" > SHA256SUMS
+            gh release create "$version" --verify-tag --title "Rumby $version" \
+              --notes-file "$TMPDIR/notes.md" "$file" SHA256SUMS
+            exit 0
+          fi
+
+          # Keep previously published installers intact, even on a full retry.
+          assets="repos/$GH_REPO/releases/tags/$version"
+          names=$(gh api "$assets" --jq '.assets[].name')
+          if ! grep -Fxq "$file" <<< "$names"; then
+            gh release upload "$version" "$file"
+          fi
+
+          # Use GitHub's digests for the actual assets, including earlier builds.
+          gh api "$assets" | jq -er --arg file "$file" '
+            [.assets[] | select(.name | test("[.](deb|exe|dmg)$"))]
+            | if any(.name == $file) then . else error("Installer missing") end
+            | sort_by(.name)[]
+            | if .state == "uploaded" and (.digest // "" | test("^sha256:[a-f0-9]{64}$"))
+              then (.digest | sub("^sha256:"; "")) + "  " + .name
+              else error("Missing SHA-256 for " + .name) end
+          ' > SHA256SUMS
+          gh release upload "$version" SHA256SUMS --clobber

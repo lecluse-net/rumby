@@ -5,6 +5,12 @@ on:
     tags: ['*.*.*']
     branches: [main]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Installer to build and publish
+        type: choice
+        default: all
+        options: [all, debian, windows, macos]
 
 permissions:
   contents: read
@@ -34,6 +40,7 @@ jobs:
 
   debian:
     needs: version
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'debian'
     runs-on: ubuntu-latest
     container: debian:13-slim
     steps:
@@ -73,6 +80,7 @@ jobs:
 
   windows:
     needs: version
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -106,6 +114,7 @@ jobs:
 
   macos:
     needs: version
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -125,31 +134,29 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-  publish:
-    needs: [version, debian, windows, macos]
-    runs-on: ubuntu-latest
+  publish-debian:
+    needs: [version, debian]
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          ref: refs/tags/${{ needs.version.outputs.tag }}
-      - uses: actions/download-artifact@v7
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Publish installers and checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          export TMPDIR="$HOME/.codex/tmp/assistant"
-          mkdir -p "$TMPDIR"
-          version="${{ needs.version.outputs.tag }}"
-          awk -v v="$version" '/^## / {if (found) exit; found=($2==v); next} found' CHANGELOG.md > "$TMPDIR/notes.md"
-          test -s "$TMPDIR/notes.md"
-          cd dist
-          files=("rumby_${version}-1_amd64.deb" "Rumby-$version-windows-x64-setup.exe" "Rumby-$version-macos-universal.dmg")
-          sha256sum "${files[@]}" > SHA256SUMS
-          gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Rumby $version" --notes-file "$TMPDIR/notes.md" "${files[@]}" SHA256SUMS
+    uses: ./.github/workflows/publish-installer.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      platform: debian
+
+  publish-windows:
+    needs: [version, windows]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-installer.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      platform: windows
+
+  publish-macos:
+    needs: [version, macos]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-installer.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      platform: macos
